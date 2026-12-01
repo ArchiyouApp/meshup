@@ -780,7 +780,7 @@ export class OBbox
      *   | a01  a11  a12 |
      *   | a02  a12  a22 |
      */
-    private static jacobi3(
+    static jacobi3(
         a00: number, a01: number, a02: number,
         a11: number, a12: number, a22: number,
     ): { eigenvalues: [number, number, number]; axes: [[number, number, number], [number, number, number], [number, number, number]] }

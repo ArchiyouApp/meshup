@@ -62,6 +62,7 @@ import { Solid } from './Solid';
 import { Curve } from './Curve';
 import { Polygon } from './Polygon';
 import { Vertex } from './Vertex';
+import { OBbox } from './OBbox';
 import type { SceneNode } from './SceneNode';
 import type { Axis, SceneNodeExport } from './types';
 import { isSolidType } from './types';
@@ -112,6 +113,71 @@ function mulberry32(seed: number): () => number
         t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
         return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
     };
+}
+
+// ─── Utility: a part's own axes, for material textures ───────────────────────
+
+type Vec3 = [number, number, number];
+
+const dot3 = (a: Vec3, b: Vec3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+/** The world axis a unit vector lies on (|component| ≈ 1), or -1 when it lies on none. */
+function worldAxisOf(v: Vec3): number
+{
+    return v.findIndex(c => Math.abs(c) > 1 - 1e-6);
+}
+
+/**
+ * A part's own frame for material textures: `[length, acrossA, acrossB]`, unit vectors.
+ *
+ * The length is the direction the part's side faces do not face: the eigenvector with the
+ * smallest eigenvalue of the area-weighted normal tensor Σ area·n·nᵀ. A beam, a board, a
+ * dowel: every side face is perpendicular to the length, so that eigenvalue is ~0. A second
+ * pass leaves the end faces out (normals mostly along the first estimate), so the mitred ends
+ * of a brace do not tilt the result. Across-A is the direction the biggest side faces face.
+ *
+ * Null when there is no clear length (the two smallest eigenvalues nearly equal: a cube, a
+ * disc) or when the length lies on a world axis: the caller then keeps its world-axis mapping,
+ * so parts aligned to the axes look exactly as they did.
+ */
+function partFrame(posF32: Float32Array, idx: Uint32Array): [Vec3, Vec3, Vec3] | null
+{
+    // Per triangle: the area vector (normal × area); its length is twice the area
+    const tris = Array.from({ length: Math.floor(idx.length / 3) }, (_, t) =>
+    {
+        const p = [0, 1, 2].map(s => idx[t * 3 + s] * 3);
+        const e1 = [0, 1, 2].map(k => posF32[p[1] + k] - posF32[p[0] + k]);
+        const e2 = [0, 1, 2].map(k => posF32[p[2] + k] - posF32[p[0] + k]);
+        const c: Vec3 = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+        const area = Math.hypot(...c);
+        return { area, n: (area > 0) ? c.map(v => v / area) as Vec3 : null };
+    }).filter(t => t.n !== null) as Array<{ area: number; n: Vec3 }>;
+
+    const eigen = (faces: typeof tris) =>
+    {
+        const m = faces.reduce((s, { area: a, n }) =>
+            [s[0] + a * n[0] * n[0], s[1] + a * n[0] * n[1], s[2] + a * n[0] * n[2],
+             s[3] + a * n[1] * n[1], s[4] + a * n[1] * n[2], s[5] + a * n[2] * n[2]], [0, 0, 0, 0, 0, 0]);
+        return OBbox.jacobi3(m[0], m[1], m[2], m[3], m[4], m[5]);
+    };
+
+    if (!tris.length) return null;
+    const first = eigen(tris);
+    const sides = tris.filter(t => Math.abs(dot3(t.n, first.axes[2] as Vec3)) < 0.5);
+    const { eigenvalues: ev, axes } = (sides.length) ? eigen(sides) : first;
+
+    // No clear length: the smallest two eigenvalues close together
+    if (ev[1] <= 0 || ev[2] / ev[1] > 0.5) return null;
+    const length = axes[2] as Vec3;
+    if (worldAxisOf(length) !== -1) return null;
+
+    const acrossA = axes[0] as Vec3;
+    const acrossB: Vec3 = [
+        length[1] * acrossA[2] - length[2] * acrossA[1],
+        length[2] * acrossA[0] - length[0] * acrossA[2],
+        length[0] * acrossA[1] - length[1] * acrossA[0],
+    ];
+    return [length, acrossA, acrossB];
 }
 
 /**
@@ -1013,12 +1079,23 @@ export class GLTFBuilder
         }
     {
         const rnd = mulberry32(seed);
+
+        // A part that does not lie along a world axis (a brace at 45°) is mapped in its own
+        // frame, so the grain follows the part: positions and normals are re-expressed in
+        // [length, acrossA, acrossB] and the rest of the mapping runs on those as if they
+        // were world axes. Parts along the world axes keep the world axes.
+        const frame = partFrame(posF32, idx);
+        const toFrame = (src: Float32Array) => (!frame) ? src : Float32Array.from(
+            { length: count * 3 },
+            (_, j) => dot3([src[j - j % 3], src[j - j % 3 + 1], src[j - j % 3 + 2]], frame[j % 3]));
+        const pos = toFrame(posF32), nrm = toFrame(normF32);
+
         // Longest axis (from centered positions) → the beam/board length.
         const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
         for (let i = 0; i < count; i++) for (let k = 0; k < 3; k++)
-        { const v = posF32[i * 3 + k]; if (v < mn[k]) mn[k] = v; if (v > mx[k]) mx[k] = v; }
+        { const v = pos[i * 3 + k]; if (v < mn[k]) mn[k] = v; if (v > mx[k]) mx[k] = v; }
         const ext = [mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]];
-        const lengthAxis = ext[0] >= ext[1] && ext[0] >= ext[2] ? 0 : (ext[1] >= ext[2] ? 1 : 2);
+        const lengthAxis = (frame) ? 0 : (ext[0] >= ext[1] && ext[0] >= ext[2] ? 0 : (ext[1] >= ext[2] ? 1 : 2));
         const [axA, axB] = [0, 1, 2].filter(a => a !== lengthAxis); // the two cross-section axes
 
         // Classify each triangle by its (per-face) normal's dominant axis.
@@ -1028,7 +1105,7 @@ export class GLTFBuilder
         for (let t = 0; t < tris; t++)
         {
             const v0 = idx[t * 3];
-            const nx = Math.abs(normF32[v0 * 3]), ny = Math.abs(normF32[v0 * 3 + 1]), nz = Math.abs(normF32[v0 * 3 + 2]);
+            const nx = Math.abs(nrm[v0 * 3]), ny = Math.abs(nrm[v0 * 3 + 1]), nz = Math.abs(nrm[v0 * 3 + 2]);
             const dom = nx >= ny && nx >= nz ? 0 : (ny >= nz ? 1 : 2);
             const isSection = !!sectionTex && dom === lengthAxis;
             const list = isSection ? sectionIdx : sidesIdx;
@@ -1039,7 +1116,7 @@ export class GLTFBuilder
         let sMinA = Infinity, sMaxA = -Infinity, sMinB = Infinity, sMaxB = -Infinity;
         for (let i = 0; i < count; i++) if (role[i] === 1)
         {
-            const a = posF32[i * 3 + axA], b = posF32[i * 3 + axB];
+            const a = pos[i * 3 + axA], b = pos[i * 3 + axB];
             if (a < sMinA) sMinA = a; if (a > sMaxA) sMaxA = a; if (b < sMinB) sMinB = b; if (b > sMaxB) sMaxB = b;
         }
         const secW = (sectionTex?.realWidth ?? 150), secH = (sectionTex?.realHeight ?? 150);
@@ -1062,7 +1139,7 @@ export class GLTFBuilder
             if (role[i] === 1)
             {
                 // real-scale, randomly offset, non-repeating crop of the section image
-                const a = posF32[i * 3 + axA], b = posF32[i * 3 + axB];
+                const a = pos[i * 3 + axA], b = pos[i * 3 + axB];
                 sectionUV[i * 2] = (a - sMinA) * modelUnitMM / secW + offA;
                 sectionUV[i * 2 + 1] = (b - sMinB) * modelUnitMM / secH + offB;
             }
@@ -1073,11 +1150,11 @@ export class GLTFBuilder
                 // normal is one of the two non-length axes; the width axis is the other one.
                 // Positions are taken relative to the part's own bbox (not absolute space) so
                 // the random offset is what distinguishes one part from the next.
-                const nx = Math.abs(normF32[i * 3]), ny = Math.abs(normF32[i * 3 + 1]), nz = Math.abs(normF32[i * 3 + 2]);
+                const nx = Math.abs(nrm[i * 3]), ny = Math.abs(nrm[i * 3 + 1]), nz = Math.abs(nrm[i * 3 + 2]);
                 const N = nx >= ny && nx >= nz ? 0 : (ny >= nz ? 1 : 2);
                 const widthAxis = (N === axA) ? axB : axA;
-                sidesUV[i * 2] = (posF32[i * 3 + widthAxis] - mn[widthAxis]) * modelUnitMM / sidW + offU;
-                sidesUV[i * 2 + 1] = (posF32[i * 3 + lengthAxis] - mn[lengthAxis]) * modelUnitMM / sidH + offV;
+                sidesUV[i * 2] = (pos[i * 3 + widthAxis] - mn[widthAxis]) * modelUnitMM / sidW + offU;
+                sidesUV[i * 2 + 1] = (pos[i * 3 + lengthAxis] - mn[lengthAxis]) * modelUnitMM / sidH + offV;
             }
         }
         return {
