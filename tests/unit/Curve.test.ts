@@ -1793,7 +1793,7 @@ describe('Shape.first()', () =>
 
 describe('Curve holes travel with their boundary', () =>
 {
-    /*  A hole (from difference()) is a Curve of its own hanging off the boundary. rotate*(),
+    /*  History: a hole (from difference()) used to be a Curve of its own hanging off the boundary. rotate*(),
         mirror() and projectOnto() transformed it, but translate() and scale() did not — so
         `holed.move(500, 0, 0)` left the hole behind at the old spot, and a scaled region kept a
         hole of the original size. Worse, mirror() and the resampling paths ran their update()
@@ -1849,6 +1849,75 @@ describe('Curve holes travel with their boundary', () =>
         expect(holeAt(holed().move(200, 0, 0).rotateZ(90))).toEqual([200, 30, 0]);
         expect(holeAt(holed().move(200, 0, 0).scale(2))).toEqual([260, 0, 0]);
         expect(holeAt(holed().move(200, 0, 0).rotateAround(90, [0, 0, 1]))).toEqual([200, 30, 0]);
+    });
+});
+
+describe('Curve holes are owned by the kernel curve', () =>
+{
+    /*  Holes used to be a TypeScript array beside the kernel curve, and every transform had to
+        remember to re-apply itself to each hole. They now live in the Rust Curve3DJs, which
+        moves them with the boundary; these pin down the contract that came with that. */
+    const holed = () => Curve.Rect(100, 100).difference(Curve.Rect(20, 20, [30, 0, 0])) as Curve;
+
+    it('carries holes through raw kernel transforms', () =>
+    {
+        const k = holed().inner();
+        expect(k.holeCount()).toEqual(1);
+        expect(k.translate(new Point(10, 0, 0).toVector3Js()).holeCount()).toEqual(1);
+        expect(k.rotateAxis(Math.PI / 2, 0, 0, 1).holeCount()).toEqual(1);
+        expect(k.rotateQuaternion(1, 0, 0, 0).holeCount()).toEqual(1);
+        expect(k.scale(2).holeCount()).toEqual(1);
+        expect(k.reverse().holeCount()).toEqual(1);
+        expect(k.clone().holeCount()).toEqual(1);
+        expect(k.withoutHoles().holeCount()).toEqual(0);
+        expect(k.regionArea()).toBeCloseTo(100 * 100 - 20 * 20, 6);
+        expect(Math.abs(k.area())).toBeCloseTo(100 * 100, 6);   // area() stays the boundary's
+    });
+
+    it('hands out copies from holes()', () =>
+    {
+        const c = holed();
+        c.holes()[0].move(1000, 0, 0);
+        expect(roundedCoords(c.holes()[0].center())).toEqual([30, 0, 0]);
+    });
+
+    it('copies the hole geometry on addHole()', () =>
+    {
+        const outer = Curve.Rect(100, 100);
+        const hole = Curve.Rect(10, 10);
+        outer.addHole(hole);
+        hole.move(1000, 0, 0);
+        expect(roundedCoords(outer.holes()[0].center())).toEqual([0, 0, 0]);
+        expect(outer.area()).toBeCloseTo(100 * 100 - 10 * 10, 6);
+    });
+
+    it('does not leak a hole into a curve sharing the same kernel geometry', () =>
+    {
+        const a = Curve.Rect(100, 100);
+        const b = new Curve().update(a);
+        a.addHole(Curve.Rect(10, 10));
+        expect(a.hasHoles()).toBe(true);
+        expect(b.hasHoles()).toBe(false);
+    });
+
+    it('rejects an open hole', () =>
+    {
+        expect(() => Curve.Rect(100, 100).addHole(Curve.Line([0, 0, 0], [10, 0, 0]))).toThrow();
+    });
+
+    it('removeHoles() keeps the boundary', () =>
+    {
+        const c = holed().removeHoles();
+        expect(c.hasHoles()).toBe(false);
+        expect(c.area()).toBeCloseTo(100 * 100, 6);
+    });
+
+    it('keeps holes on the resampling fallbacks', () =>
+    {
+        // an oblique projection is not a similarity, so the boundary is rebuilt by resampling
+        const projected = holed().rotateX(30).projectOnto({ normal: [0, 0, 1] });
+        expect(projected.holes().length).toEqual(1);
+        expect(projected.area()).toBeCloseTo((100 * 100 - 20 * 20) * Math.cos(Math.PI / 6), 0);
     });
 });
 

@@ -43,6 +43,10 @@ export class Curve3DJs {
    */
   closePath(): Curve3DJs;
   /**
+   * Number of interior holes.
+   */
+  holeCount(): number;
+  /**
    * Unit tangent at normalised arc-length parameter `t` in `[0, 1]`.
    */
   tangentAt(t: number): Vector3Js;
@@ -55,6 +59,11 @@ export class Curve3DJs {
    * normal is `normal`.
    */
   static makeCircle(radius: number, center: Point3Js, normal: Vector3Js): Curve3DJs;
+  /**
+   * The area the region encloses: the boundary's unsigned area minus that of every hole,
+   * never below zero. `area()` stays the boundary's own signed area.
+   */
+  regionArea(): number;
   /**
    * Rotate the curve by `angle` radians about a world axis through the origin.
    * A planar curve rotates rigidly, so only its frame changes.
@@ -110,6 +119,10 @@ export class Curve3DJs {
    * Number of exact spans.
    */
   segmentCount(): number;
+  /**
+   * A copy of this curve without any holes — the bare boundary.
+   */
+  withoutHoles(): Curve3DJs;
   /**
    * Defining vertices (span endpoints) as 3D points.
    *
@@ -389,6 +402,10 @@ export class Curve3DJs {
    */
   hasArcs(): boolean;
   /**
+   * Copies of the interior holes (empty for a curve without any).
+   */
+  holes(): Curve3DJs[];
+  /**
    * Construct a circular arc through three 3D points (open).
    */
   static makeArc(start: Point3Js, mid: Point3Js, end: Point3Js): Curve3DJs;
@@ -419,6 +436,15 @@ export class Curve3DJs {
    * Translate the curve by a world-space vector (moves the frame origin).
    */
   translate(offset: Vector3Js): Curve3DJs;
+  /**
+   * A copy of this curve with a copy of `hole` added to its holes.
+   *
+   * Returns a new curve rather than mutating: the TypeScript layer shares one kernel
+   * curve between wrappers (`update(otherCurve)`), and a hole added in place would
+   * appear on every wrapper holding it. A hole must be a closed curve; whether it lies
+   * inside the boundary is the caller's business, as it always was.
+   */
+  withHole(hole: Curve3DJs): Curve3DJs;
 }
 
 export class CurveImportJs {
@@ -614,6 +640,21 @@ export class MeshJs {
   rotateQuaternion(w: number, x: number, y: number, z: number): MeshJs;
   static teardropCylinder(width: number, length: number, height: number, shape_segments: number, metadata: any): MeshJs;
   toAMFWithColor(object_name: string, units: string, r: number, g: number, b: number): string;
+  /**
+   * Build a mesh from polygon faces given as flat arrays, in ONE call across the boundary.
+   *
+   * `coords` holds x,y,z for every face vertex in order; `sizes[i]` is the vertex count of
+   * face `i`. Every face gets a flat normal from its own plane (as `PolygonJs.setNewNormal()`
+   * gives it) and carries `metadata`, as does the mesh.
+   *
+   * Equivalent to building one `PolygonJs` per face and calling `fromPolygons()`, which
+   * crossed into WASM ~10 times per face (a Point3Js, Vector3Js and VertexJs per corner,
+   * the polygon, its normal): for a revolve that was most of its running time.
+   *
+   * A face of fewer than 3 vertices is skipped. Errors when `sizes` does not account for
+   * exactly all of `coords`.
+   */
+  static fromFlatPolygons(coords: Float64Array, sizes: Uint32Array, metadata: any): MeshJs;
   /**
    * Create a mesh from pre-sampled SDF values on a regular grid.
    *
@@ -1176,6 +1217,8 @@ export interface InitOutput {
   readonly curve3djs_fillet: (a: number, b: number, c: number, d: number) => [number, number, number];
   readonly curve3djs_getOnPlane: (a: number) => [number, number];
   readonly curve3djs_hasArcs: (a: number) => number;
+  readonly curve3djs_holeCount: (a: number) => number;
+  readonly curve3djs_holes: (a: number) => [number, number];
   readonly curve3djs_intersect: (a: number, b: number, c: number, d: number) => [number, number, number, number];
   readonly curve3djs_isPlanar: (a: number) => number;
   readonly curve3djs_knots: (a: number) => [number, number];
@@ -1195,6 +1238,7 @@ export interface InitOutput {
   readonly curve3djs_paramClosestToPoint: (a: number, b: number) => [number, number, number];
   readonly curve3djs_pointAt: (a: number, b: number) => [number, number, number];
   readonly curve3djs_pointsAt: (a: number, b: number, c: number) => [number, number, number, number];
+  readonly curve3djs_regionArea: (a: number) => [number, number, number];
   readonly curve3djs_reverse: (a: number) => [number, number, number];
   readonly curve3djs_rotateAxis: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
   readonly curve3djs_rotateQuaternion: (a: number, b: number, c: number, d: number, e: number) => number;
@@ -1213,6 +1257,8 @@ export interface InitOutput {
   readonly curve3djs_translate: (a: number, b: number) => number;
   readonly curve3djs_trim: (a: number, b: number, c: number) => [number, number, number];
   readonly curve3djs_weights: (a: number) => [number, number];
+  readonly curve3djs_withHole: (a: number, b: number) => [number, number, number];
+  readonly curve3djs_withoutHoles: (a: number) => number;
   readonly curveimportjs_takeCurves: (a: number) => [number, number];
   readonly curveimportjs_warnings: (a: number) => [number, number];
   readonly edgeprojectionresultjs_hiddenPolylines: (a: number) => any;
@@ -1254,6 +1300,7 @@ export interface InitOutput {
   readonly meshjs_from3MF: (a: number, b: number, c: any) => [number, number, number];
   readonly meshjs_fromAMF: (a: number, b: number, c: any) => [number, number, number];
   readonly meshjs_fromDXF: (a: number, b: number, c: any) => [number, number, number];
+  readonly meshjs_fromFlatPolygons: (a: number, b: number, c: number, d: number, e: any) => [number, number, number];
   readonly meshjs_fromGLTF: (a: number, b: number, c: any, d: number, e: number) => [number, number, number];
   readonly meshjs_fromOBJ: (a: number, b: number, c: any) => [number, number, number];
   readonly meshjs_fromPointsWithHoles: (a: number, b: number, c: number, d: number, e: any) => number;

@@ -6,6 +6,8 @@ use crate::wasm::{
     polygon_js::PolygonJs, sketch_js::SketchJs, vector_js::Vector3Js,
 };
 use crate::io::gltf::{UpAxis};
+use crate::polygon::Polygon;
+use crate::vertex::Vertex;
 use js_sys::{Float32Array, Float64Array, Object, Reflect, Uint32Array, Uint8Array};
 use nalgebra::{Matrix4, Point3, Quaternion, UnitQuaternion, Vector3};
 use serde_wasm_bindgen::from_value;
@@ -54,6 +56,54 @@ impl MeshJs {
         let meta = js_metadata_to_string(metadata).unwrap_or(None);
         let mesh = Mesh::from_polygons(&poly_vec, meta);
         MeshJs { inner: mesh }
+    }
+
+    /// Build a mesh from polygon faces given as flat arrays, in ONE call across the boundary.
+    ///
+    /// `coords` holds x,y,z for every face vertex in order; `sizes[i]` is the vertex count of
+    /// face `i`. Every face gets a flat normal from its own plane (as `PolygonJs.setNewNormal()`
+    /// gives it) and carries `metadata`, as does the mesh.
+    ///
+    /// Equivalent to building one `PolygonJs` per face and calling `fromPolygons()`, which
+    /// crossed into WASM ~10 times per face (a Point3Js, Vector3Js and VertexJs per corner,
+    /// the polygon, its normal): for a revolve that was most of its running time.
+    ///
+    /// A face of fewer than 3 vertices is skipped. Errors when `sizes` does not account for
+    /// exactly all of `coords`.
+    #[wasm_bindgen(js_name=fromFlatPolygons)]
+    pub fn from_flat_polygons(coords: &[f64], sizes: &[u32], metadata: JsValue) -> Result<MeshJs, JsValue> {
+        let total: usize = sizes.iter().map(|&n| n as usize).sum();
+        if coords.len() != total * 3 {
+            return Err(JsValue::from_str(&format!(
+                "MeshJs.fromFlatPolygons(): {} coordinates for {} face vertices (needs 3 each)",
+                coords.len(),
+                total
+            )));
+        }
+        let meta = js_metadata_to_string(metadata).unwrap_or(None);
+
+        let polygons: Vec<Polygon<String>> = sizes
+            .iter()
+            .scan(0usize, |start, &n| {
+                let range = *start..*start + n as usize;
+                *start += n as usize;
+                Some(range)
+            })
+            .filter(|range| range.len() >= 3)
+            .map(|range| {
+                let vertices = range
+                    .map(|v| {
+                        let c = &coords[v * 3..v * 3 + 3];
+                        Vertex::new(Point3::new(c[0] as Real, c[1] as Real, c[2] as Real), Vector3::zeros())
+                    })
+                    .collect();
+                let mut polygon = Polygon::new(vertices, meta.clone());
+                polygon.set_new_normal();
+                polygon
+            })
+            .collect();
+
+        Ok(MeshJs { inner: Mesh::from_polygons(&polygons, meta) })
     }
 
     /// Create a triangulated mesh from a planar polygon (flat [x,y,z,...] outer boundary)

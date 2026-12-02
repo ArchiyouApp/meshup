@@ -498,6 +498,14 @@ export class Curve3DJs {
         return Curve3DJs.__wrap(ret[0]);
     }
     /**
+     * Number of interior holes.
+     * @returns {number}
+     */
+    holeCount() {
+        const ret = wasm.curve3djs_holeCount(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
      * Unit tangent at normalised arc-length parameter `t` in `[0, 1]`.
      * @param {number} t
      * @returns {Vector3Js}
@@ -539,6 +547,18 @@ export class Curve3DJs {
             throw takeFromExternrefTable0(ret[1]);
         }
         return Curve3DJs.__wrap(ret[0]);
+    }
+    /**
+     * The area the region encloses: the boundary's unsigned area minus that of every hole,
+     * never below zero. `area()` stays the boundary's own signed area.
+     * @returns {number}
+     */
+    regionArea() {
+        const ret = wasm.curve3djs_regionArea(this.__wbg_ptr);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0];
     }
     /**
      * Rotate the curve by `angle` radians about a world axis through the origin.
@@ -665,6 +685,14 @@ export class Curve3DJs {
     segmentCount() {
         const ret = wasm.curve3djs_segmentCount(this.__wbg_ptr);
         return ret >>> 0;
+    }
+    /**
+     * A copy of this curve without any holes — the bare boundary.
+     * @returns {Curve3DJs}
+     */
+    withoutHoles() {
+        const ret = wasm.curve3djs_withoutHoles(this.__wbg_ptr);
+        return Curve3DJs.__wrap(ret);
     }
     /**
      * Defining vertices (span endpoints) as 3D points.
@@ -1241,6 +1269,16 @@ export class Curve3DJs {
         return ret !== 0;
     }
     /**
+     * Copies of the interior holes (empty for a curve without any).
+     * @returns {Curve3DJs[]}
+     */
+    holes() {
+        const ret = wasm.curve3djs_holes(this.__wbg_ptr);
+        var v1 = getArrayJsValueFromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
      * Construct a circular arc through three 3D points (open).
      * @param {Point3Js} start
      * @param {Point3Js} mid
@@ -1336,6 +1374,24 @@ export class Curve3DJs {
         _assertClass(offset, Vector3Js);
         const ret = wasm.curve3djs_translate(this.__wbg_ptr, offset.__wbg_ptr);
         return Curve3DJs.__wrap(ret);
+    }
+    /**
+     * A copy of this curve with a copy of `hole` added to its holes.
+     *
+     * Returns a new curve rather than mutating: the TypeScript layer shares one kernel
+     * curve between wrappers (`update(otherCurve)`), and a hole added in place would
+     * appear on every wrapper holding it. A hole must be a closed curve; whether it lies
+     * inside the boundary is the caller's business, as it always was.
+     * @param {Curve3DJs} hole
+     * @returns {Curve3DJs}
+     */
+    withHole(hole) {
+        _assertClass(hole, Curve3DJs);
+        const ret = wasm.curve3djs_withHole(this.__wbg_ptr, hole.__wbg_ptr);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return Curve3DJs.__wrap(ret[0]);
     }
 }
 if (Symbol.dispose) Curve3DJs.prototype[Symbol.dispose] = Curve3DJs.prototype.free;
@@ -2123,6 +2179,35 @@ export class MeshJs {
         } finally {
             wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
         }
+    }
+    /**
+     * Build a mesh from polygon faces given as flat arrays, in ONE call across the boundary.
+     *
+     * `coords` holds x,y,z for every face vertex in order; `sizes[i]` is the vertex count of
+     * face `i`. Every face gets a flat normal from its own plane (as `PolygonJs.setNewNormal()`
+     * gives it) and carries `metadata`, as does the mesh.
+     *
+     * Equivalent to building one `PolygonJs` per face and calling `fromPolygons()`, which
+     * crossed into WASM ~10 times per face (a Point3Js, Vector3Js and VertexJs per corner,
+     * the polygon, its normal): for a revolve that was most of its running time.
+     *
+     * A face of fewer than 3 vertices is skipped. Errors when `sizes` does not account for
+     * exactly all of `coords`.
+     * @param {Float64Array} coords
+     * @param {Uint32Array} sizes
+     * @param {any} metadata
+     * @returns {MeshJs}
+     */
+    static fromFlatPolygons(coords, sizes, metadata) {
+        const ptr0 = passArrayF64ToWasm0(coords, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArray32ToWasm0(sizes, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.meshjs_fromFlatPolygons(ptr0, len0, ptr1, len1, metadata);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return MeshJs.__wrap(ret[0]);
     }
     /**
      * Create a mesh from pre-sampled SDF values on a regular grid.

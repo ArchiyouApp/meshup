@@ -387,10 +387,29 @@ pub struct Curve3DJs
     /// true 3D polyline for metric queries (length). `None` for planar geometry
     /// and any curve derived from a boolean/offset/transform.
     world_pts: Option<Vec<Point3<Real>>>,
+    /// Interior holes of a closed region curve. Each hole is a full curve in its own
+    /// frame; they are owned here so that every rigid or similarity transform moves the
+    /// whole region at once instead of the TypeScript layer re-applying it per hole.
+    /// Operations that rebuild the boundary (offset, fillet, trim, ...) return a curve
+    /// without holes — only transforms of the *same* region carry them.
+    holes: Vec<Curve3DJs>,
 }
 
 impl Curve3DJs
 {
+    /// Deep copies of this curve's holes.
+    fn cloned_holes(&self) -> Vec<Curve3DJs>
+    {
+        self.holes.iter().map(|h| h.clone_js()).collect()
+    }
+
+    /// `self` with copies of `source`'s holes attached (replacing any it had).
+    fn with_holes_of(mut self, source: &Curve3DJs) -> Self
+    {
+        self.holes = source.cloned_holes();
+        self
+    }
+
     /// Local-XY tessellation of the geometry.
     fn local_points(&self, q: &hcurve::TessQuality) -> Result<Vec<[f64; 2]>, String>
     {
@@ -405,7 +424,7 @@ impl Curve3DJs
     /// Build a closed curve from a frame and a local contour.
     fn from_closed(frame: Frame, ct: Contour2) -> Self
     {
-        Self { frame, geom: Geom::Closed(ct), world_pts: None }
+        Self { frame, geom: Geom::Closed(ct), world_pts: None, holes: Vec::new() }
     }
 
     /// Build a closed curve from a boolean result, normalising it first.
@@ -430,13 +449,13 @@ impl Curve3DJs
     /// Build an open curve from a frame and a local curve string.
     fn from_open(frame: Frame, cs: CurveString2) -> Self
     {
-        Self { frame, geom: Geom::Open(cs), world_pts: None }
+        Self { frame, geom: Geom::Open(cs), world_pts: None, holes: Vec::new() }
     }
 
     /// Build a curve from a frame and an exact mixed-family path (e.g. an ellipse).
     fn from_path(frame: Frame, path: CurvePath2, closed: bool) -> Self
     {
-        Self { frame, geom: Geom::Path(PathGeom::new(path, closed)), world_pts: None }
+        Self { frame, geom: Geom::Path(PathGeom::new(path, closed)), world_pts: None, holes: Vec::new() }
     }
 
     /// The native line/arc segment list, when the geometry *is* line/arc.
@@ -719,7 +738,7 @@ impl Curve3DJs
         {
             Geom::Open(hcurve::open_polyline(&pts).map_err(err)?)
         };
-        Ok(Curve3DJs { frame: self.frame.clone(), geom, world_pts: None })
+        Ok(Curve3DJs { frame: self.frame.clone(), geom, world_pts: None, holes: Vec::new() })
     }
 
     /// A clone of this curve with an exact path lowered to a fine line approximation.
@@ -747,7 +766,7 @@ impl Curve3DJs
                 }
             }
         };
-        Ok(Curve3DJs { frame: self.frame.clone(), geom, world_pts: None })
+        Ok(Curve3DJs { frame: self.frame.clone(), geom, world_pts: None, holes: Vec::new() })
     }
 
     /// 3D tessellation (local points lifted into world via the frame). A
@@ -1019,7 +1038,7 @@ impl Curve3DJs
             .map(|p| (frame.to_world(frame.to_local(p)) - p).norm())
             .fold(0.0f64, |m, d| m.max(d));
         let world_pts = if max_dev > 1e-6 { Some(pts3) } else { None };
-        Ok(Curve3DJs { frame, geom, world_pts })
+        Ok(Curve3DJs { frame, geom, world_pts, holes: Vec::new() })
     }
 
     /// Construct a smooth NURBS curve of `degree` (>= 2) interpolating the given 3D points.
@@ -1147,6 +1166,66 @@ impl Curve3DJs
         }
     }
 
+    /// Copies of the interior holes (empty for a curve without any).
+    #[wasm_bindgen(js_name = holes)]
+    pub fn holes_js(&self) -> Vec<Curve3DJs>
+    {
+        self.cloned_holes()
+    }
+
+    /// Number of interior holes.
+    #[wasm_bindgen(js_name = holeCount)]
+    pub fn hole_count(&self) -> usize
+    {
+        self.holes.len()
+    }
+
+    /// A copy of this curve with a copy of `hole` added to its holes.
+    ///
+    /// Returns a new curve rather than mutating: the TypeScript layer shares one kernel
+    /// curve between wrappers (`update(otherCurve)`), and a hole added in place would
+    /// appear on every wrapper holding it. A hole must be a closed curve; whether it lies
+    /// inside the boundary is the caller's business, as it always was.
+    #[wasm_bindgen(js_name = withHole)]
+    pub fn with_hole(&self, hole: &Curve3DJs) -> Result<Curve3DJs, JsValue>
+    {
+        if !hole.closed()
+        {
+            return Err(JsValue::from_str("Curve3DJs::withHole(): a hole must be a closed curve"));
+        }
+        let mut out = self.clone_js();
+        // A hole's own holes are not part of this region (islands are separate regions).
+        out.holes.push(hole.without_holes());
+        Ok(out)
+    }
+
+    /// A copy of this curve without any holes — the bare boundary.
+    #[wasm_bindgen(js_name = withoutHoles)]
+    pub fn without_holes(&self) -> Curve3DJs
+    {
+        Curve3DJs {
+            frame: self.frame.clone(),
+            geom: self.geom.clone(),
+            world_pts: self.world_pts.clone(),
+            holes: Vec::new(),
+        }
+    }
+
+    /// The area the region encloses: the boundary's unsigned area minus that of every hole,
+    /// never below zero. `area()` stays the boundary's own signed area.
+    #[wasm_bindgen(js_name = regionArea)]
+    pub fn region_area(&self) -> Result<f64, JsValue>
+    {
+        let holes = self
+            .holes
+            .iter()
+            .map(|h| h.area().map(f64::abs))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .sum::<f64>();
+        Ok((self.area()?.abs() - holes).max(0.0))
+    }
+
     /// Signed area (closed curves only); `None`/error for open curves.
     #[wasm_bindgen(js_name = area)]
     pub fn area(&self) -> Result<f64, JsValue>
@@ -1181,7 +1260,8 @@ impl Curve3DJs
         let mut frame = self.frame.clone();
         frame.origin += offset.inner;
         let world_pts = self.world_pts.as_ref().map(|ps| ps.iter().map(|p| p + offset.inner).collect());
-        Curve3DJs { frame, geom: self.geom.clone(), world_pts }
+        let holes = self.holes.iter().map(|h| h.translate(offset)).collect();
+        Curve3DJs { frame, geom: self.geom.clone(), world_pts, holes }
     }
 
     /// One-sided offset by `distance`, returning a new curve in the same frame.
@@ -1428,7 +1508,7 @@ impl Curve3DJs
                 .reversed(&hcurve::policy())
                 .map(hcurve::done)
                 .map_err(|e| err(format!("reverse: {e:?}")))?;
-            return Ok(Curve3DJs::from_path(self.frame.clone(), rev, pg.closed));
+            return Ok(Curve3DJs::from_path(self.frame.clone(), rev, pg.closed).with_holes_of(self));
         }
         let segs: Vec<Segment2> = self
             .native_segments()
@@ -1447,7 +1527,7 @@ impl Curve3DJs
             ),
             Geom::Path(_) => unreachable!("Path handled above"),
         };
-        Ok(Curve3DJs { frame: self.frame.clone(), geom, world_pts: None })
+        Ok(Curve3DJs { frame: self.frame.clone(), geom, world_pts: None, holes: self.cloned_holes() })
     }
 
     /// Point at normalised arc-length parameter `t` in `[0, 1]`.
@@ -2276,7 +2356,17 @@ impl Curve3DJs
             .next()
             .ok_or_else(|| JsValue::from_str("scaleNonUniform(): empty result"))?;
         let frame = Frame { origin: scaled_origin, x: xn, y: yn, n: xn.cross(&yn) };
-        Ok(Curve3DJs::from_path_normalized(frame, out, true))
+        // Every hole takes the same map about the same origin. One a hole cannot take fails
+        // the whole region: the caller's resampling fallback then handles boundary and holes
+        // together, rather than this returning a region whose holes no longer fit it.
+        let holes = self
+            .holes
+            .iter()
+            .map(|h| h.scale_non_uniform(sx, sy, sz, origin))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut out = Curve3DJs::from_path_normalized(frame, out, true);
+        out.holes = holes;
+        Ok(out)
     }
 
     /// Mirror across the plane through `origin` with unit normal `normal`.
@@ -2308,6 +2398,11 @@ impl Curve3DJs
         let x = reflect_vec(self.frame.x);
         let y = reflect_vec(self.frame.y);
         let frame = Frame { origin: reflect_pt(self.frame.origin), x, y, n: x.cross(&y) };
+        let holes = self
+            .holes
+            .iter()
+            .map(|h| h.mirror(normal, origin))
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(Curve3DJs {
             frame,
             geom: self.geom.clone(),
@@ -2315,6 +2410,7 @@ impl Curve3DJs
                 .world_pts
                 .as_ref()
                 .map(|ps| ps.iter().map(|p| reflect_pt(*p)).collect()),
+            holes,
         })
     }
 
@@ -2322,7 +2418,12 @@ impl Curve3DJs
     #[wasm_bindgen(js_name = clone)]
     pub fn clone_js(&self) -> Curve3DJs
     {
-        Curve3DJs { frame: self.frame.clone(), geom: self.geom.clone(), world_pts: self.world_pts.clone() }
+        Curve3DJs {
+            frame: self.frame.clone(),
+            geom: self.geom.clone(),
+            world_pts: self.world_pts.clone(),
+            holes: self.cloned_holes(),
+        }
     }
 
     /// Merge runs of adjacent, same-direction line segments into one.
@@ -2464,7 +2565,8 @@ impl Curve3DJs
         let world_pts = self.world_pts.as_ref().map(|ps| {
             ps.iter().map(|p| Point3::new(p.x * s as Real, p.y * s as Real, p.z * s as Real)).collect()
         });
-        Ok(Curve3DJs { frame, geom, world_pts })
+        let holes = self.holes.iter().map(|h| h.scale(s)).collect::<Result<Vec<_>, _>>()?;
+        Ok(Curve3DJs { frame, geom, world_pts, holes })
     }
 
     /// Rotate the curve by a unit quaternion `(w, x, y, z)` about the origin.
@@ -2480,7 +2582,8 @@ impl Curve3DJs
         frame.y = q * frame.y;
         frame.n = q * frame.n;
         let world_pts = self.world_pts.as_ref().map(|ps| ps.iter().map(|p| q * p).collect());
-        Curve3DJs { frame, geom: self.geom.clone(), world_pts }
+        let holes = self.holes.iter().map(|h| h.rotate_quaternion(w, x, y, z)).collect();
+        Curve3DJs { frame, geom: self.geom.clone(), world_pts, holes }
     }
 
     /// Rotate the curve by `angle` radians about a world axis through the origin.
@@ -2503,7 +2606,12 @@ impl Curve3DJs
         frame.y = rot * frame.y;
         frame.n = rot * frame.n;
         let world_pts = self.world_pts.as_ref().map(|ps| ps.iter().map(|p| rot * p).collect());
-        Ok(Curve3DJs { frame, geom: self.geom.clone(), world_pts })
+        let holes = self
+            .holes
+            .iter()
+            .map(|h| h.rotate_axis(angle, ax, ay, az))
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(Curve3DJs { frame, geom: self.geom.clone(), world_pts, holes })
     }
 
     /// Boolean against another closed curve (`union`/`intersection`/`difference`/
