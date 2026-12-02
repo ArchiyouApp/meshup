@@ -7,7 +7,7 @@
 import { ANGLE_COMPARE_TOLERANCE, BASE_PLANE_NAME_TO_PLANE, TOLERANCE, ISOMETRY_CAM_DEFAULT } from './constants';
 import { getQuality } from './quality';
 
-import { Vector3Js, VertexJs, Point3Js, PolygonJs, SketchJs, Curve3DJs } from "./wasm/meshup";
+import { SketchJs, Curve3DJs } from "./wasm/meshup";
 
 import { ShapeCollection, getCsgrs, Solid, Importer } from './index';
 import { Shape } from './Shape';
@@ -3952,8 +3952,6 @@ export class Curve extends Shape
      *  @param length - The extrusion length (default: 1) 
      *  @param direction - The extrusion direction vector (default planar normal or [0,0,1])
      *  @returns A new Solid representing the extruded geometry
-     * 
-     *  NOTE: bring this into the Rust/WASM layer?
      */
     @sceneReplace
     extrude(length: number, direction?: PointLike): Solid | Polygon | null
@@ -3965,7 +3963,6 @@ export class Curve extends Shape
         const resolvedDirection = direction ?? (this.isPlanar() ? this.normal() : null) ?? [0, 0, 1];
 
         const d = Vector.from(resolvedDirection as any).normalize().scale(length);
-        const dirVec = new Vector3Js(d.x, d.y, d.z);
 
         // A straight, open curve sweeps into a single flat quad. Return a planar Polygon
         // (which itself has .extrude() to build a solid) rather than a Solid.
@@ -3994,68 +3991,16 @@ export class Curve extends Shape
             if (face) { return face.extrude(length, resolvedDirection as any); }
         }
 
-        void dirVec;
-        // Open / curved curve: sweep its tessellated profile along `d`, stitching a
-        // quad per segment (hypercurve has no surfaces, so we build the mesh directly).
+        // Open (or non-planar) curve: sweep its tessellated profile along `d`, a quad per
+        // segment — hypercurve has no surfaces, so the mesh is built directly. A closed planar
+        // curve never gets here (Polygon.extrude() above), so there are no caps to add.
         const profile = this.tessellate();
-        const mkVert = (x: number, y: number, z: number) =>
-            new VertexJs(new Point3Js(x, y, z), new Vector3Js(0, 0, 0));
-        const polygons: PolygonJs[] = [];
-        for (let i = 0; i < profile.length - 1; i++)
-        {
-            const a = profile[i];
-            const b = profile[i + 1];
-            polygons.push(new PolygonJs([
-                mkVert(a.x, a.y, a.z),
-                mkVert(b.x, b.y, b.z),
-                mkVert(b.x + d.x, b.y + d.y, b.z + d.z),
-                mkVert(a.x + d.x, a.y + d.y, a.z + d.z),
-            ], {}));
-        }
+        const shifted = (p: Point) => new Point(p.x + d.x, p.y + d.y, p.z + d.z);
+        const walls = profile.slice(0, -1).map( (a, i) =>
+            [a, profile[i + 1], shifted(profile[i + 1]), shifted(a)]);
 
-        // If closed and planar, add end caps so the result is a watertight solid
-        if (this.isClosed() && this.isPlanar())
-        {
-            const pts = this.tessellate();
-            // Drop the closing duplicate point if present (many closed curves repeat the first vertex)
-            const capPts = (pts.length > 1 && pts[0].distance(pts[pts.length - 1]) < 1e-6)
-                ? pts.slice(0, -1)
-                : pts;
-
-            if (capPts.length >= 3)
-            {
-                const extrusionDir = Vector.from(resolvedDirection as any).normalize();
-                const curveNormal  = this.normalOrientation();
-
-                // When the curve normal is aligned with the extrusion direction, the original
-                // winding order faces "upward" — so the bottom cap needs reversed winding to
-                // face downward, and the top cap keeps the original winding.
-                // When the curve normal opposes the extrusion direction, the roles swap.
-                const needsReverse = curveNormal !== null
-                    ? curveNormal.dot(extrusionDir) > 0
-                    : true;
-
-                const bottomPts = needsReverse ? [...capPts].reverse() : capPts;
-                const topPts    = needsReverse ? capPts : [...capPts].reverse();
-
-                // Vertex normals: flat-shaded caps use ±extrusionDir
-                const botNorVec = new Vector3Js(-extrusionDir.x, -extrusionDir.y, -extrusionDir.z);
-                const topNorVec = new Vector3Js( extrusionDir.x,  extrusionDir.y,  extrusionDir.z);
-
-                const bottomVerts = bottomPts.map(p =>
-                    new VertexJs(new Point3Js(p.x, p.y, p.z), botNorVec)
-                );
-                const topVerts = topPts.map(p =>
-                    new VertexJs(new Point3Js(p.x + d.x, p.y + d.y, p.z + d.z), topNorVec)
-                );
-
-                polygons.push(new PolygonJs(bottomVerts, {}));
-                polygons.push(new PolygonJs(topVerts,    {}));
-            }
-        }
-
-        if (polygons.length === 0) { return null; }
-        return Solid.from(this._csgrs.MeshJs.fromPolygons(polygons, {}));
+        if (walls.length === 0) { return null; }
+        return Solid.fromPolygons(walls);
     }
 
     /** Loft a ruled surface/solid through this curve and one or more other curves.
@@ -4117,8 +4062,7 @@ export class Curve extends Shape
         const rings = this._loftRings(aligned);
         const centers = profiles.map( p => p.center()); // center() tessellates: once per profile
         const steps = rings[0].length - 1;
-        const mkVert = (pt: Point) => new VertexJs(new Point3Js(pt.x, pt.y, pt.z), new Vector3Js(0, 0, 0));
-        const polygons: PolygonJs[] = [];
+        const faces: Array<Array<Point>> = [];
         for (let k = 0; k < rings.length - 1; k++)
         {
             const A = rings[k];
@@ -4130,11 +4074,7 @@ export class Curve extends Shape
             for (let i = 0; i < steps; i++)
             {
                 Curve._loftFaces([A[i], A[i + 1], B[i + 1], B[i]]).forEach( face =>
-                {
-                    const polygon = new PolygonJs((inward ? [...face].reverse() : face).map(mkVert), {});
-                    polygon.setNewNormal(); // flat shading: without it the walls render with zero normals
-                    polygons.push(polygon);
-                });
+                    faces.push(inward ? [...face].reverse() : face));
             }
         }
 
@@ -4149,12 +4089,13 @@ export class Curve extends Shape
             // other way than the wall it closes leaves gaps along the seam
             const firstCap = this._makeCap(firstOut, rings[0]);
             const lastCap  = this._makeCap(lastOut, rings[rings.length - 1]);
-            if (firstCap) { polygons.push(firstCap); }
-            if (lastCap)  { polygons.push(lastCap); }
+            if (firstCap) { faces.push(firstCap); }
+            if (lastCap)  { faces.push(lastCap); }
         }
 
-        if (polygons.length === 0) { return null; }
-        return Solid.from(this._csgrs.MeshJs.fromPolygons(polygons, {}));
+        // flat-shaded: Solid.fromPolygons() gives every face its own plane normal
+        if (faces.length === 0) { return null; }
+        return Solid.fromPolygons(faces);
     }
 
     /** Ring sample points for a ruled loft, one array per profile, all of the same length.
@@ -4246,16 +4187,14 @@ export class Curve extends Shape
 
     /** Build a single cap face over the ring of a closed profile, wound so its normal faces
      *  `outward`. Cap exactly the points the surrounding wall was built from. */
-    private _makeCap(outward: Vector, ring: Point[]): PolygonJs | null
+    private _makeCap(outward: Vector, ring: Point[]): Array<Point> | null
     {
         const capPts = _openRing(ring);
         if (capPts.length < 3) { return null; }
 
         // wound by the ring itself: that is what the walls were stitched from, and it can be a
         // reversed copy of the profile
-        const norVec = new Vector3Js(outward.x, outward.y, outward.z);
-        const verts = _facingOutward(capPts, outward).map(p => new VertexJs(new Point3Js(p.x, p.y, p.z), norVec));
-        return new PolygonJs(verts, {});
+        return _facingOutward(capPts, outward);
     }
 
 

@@ -124,6 +124,7 @@ export const meshjs_float: (a: number) => number;
 export const meshjs_from3MF: (a: number, b: number, c: any) => [number, number, number];
 export const meshjs_fromAMF: (a: number, b: number, c: any) => [number, number, number];
 export const meshjs_fromDXF: (a: number, b: number, c: any) => [number, number, number];
+export const meshjs_fromFlatPolygons: (a: number, b: number, c: number, d: number, e: any) => [number, number, number];
 export const meshjs_fromGLTF: (a: number, b: number, c: any, d: number, e: number) => [number, number, number];
 export const meshjs_fromOBJ: (a: number, b: number, c: any) => [number, number, number];
 export const meshjs_fromPointsWithHoles: (a: number, b: number, c: number, d: number, e: any) => number;

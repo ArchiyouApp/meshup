@@ -2181,6 +2181,35 @@ export class MeshJs {
         }
     }
     /**
+     * Build a mesh from polygon faces given as flat arrays, in ONE call across the boundary.
+     *
+     * `coords` holds x,y,z for every face vertex in order; `sizes[i]` is the vertex count of
+     * face `i`. Every face gets a flat normal from its own plane (as `PolygonJs.setNewNormal()`
+     * gives it) and carries `metadata`, as does the mesh.
+     *
+     * Equivalent to building one `PolygonJs` per face and calling `fromPolygons()`, which
+     * crossed into WASM ~10 times per face (a Point3Js, Vector3Js and VertexJs per corner,
+     * the polygon, its normal): for a revolve that was most of its running time.
+     *
+     * A face of fewer than 3 vertices is skipped. Errors when `sizes` does not account for
+     * exactly all of `coords`.
+     * @param {Float64Array} coords
+     * @param {Uint32Array} sizes
+     * @param {any} metadata
+     * @returns {MeshJs}
+     */
+    static fromFlatPolygons(coords, sizes, metadata) {
+        const ptr0 = passArrayF64ToWasm0(coords, wasm.__wbindgen_malloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ptr1 = passArray32ToWasm0(sizes, wasm.__wbindgen_malloc);
+        const len1 = WASM_VECTOR_LEN;
+        const ret = wasm.meshjs_fromFlatPolygons(ptr0, len0, ptr1, len1, metadata);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return MeshJs.__wrap(ret[0]);
+    }
+    /**
      * Create a mesh from pre-sampled SDF values on a regular grid.
      *
      * `values` must be laid out as `[z * res_y * res_x + y * res_x + x, ...]`.

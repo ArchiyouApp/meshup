@@ -264,6 +264,10 @@ export class Solid extends Shape
      *  meshes are flat-shaded. Callers that have real per-vertex normals (a tessellated
      *  curved surface, say) should build their own PolygonJs with them — see
      *  Point.toVertexJs(normal) — and go through Solid.from(MeshJs.fromPolygons(...)).
+     *
+     *  The faces cross into the kernel in ONE call, as flat coordinate arrays
+     *  (MeshJs.fromFlatPolygons): building a PolygonJs per face took ~10 WASM round trips
+     *  each and dominated the running time of revolve() and loft().
     */
     static fromPolygons(verts: Array<Array<PointLike|PointLike|PointLike>>):Solid
     {
@@ -272,23 +276,26 @@ export class Solid extends Shape
             throw new Error(`Solid::fromVertices(): Invalid vertices array. Supply something [[<PointLike>,<PointLike>,<PointLike>]]`);
         }
 
-        const polygons: Array<PolygonJs> = [];
+        const coords: Array<number> = [];
+        const sizes: Array<number> = [];
         verts.forEach((poly, i) =>
         {
             if (!Array.isArray(poly) || poly.length < 3)
             {
                 console.warn(`Solid::fromVertices(): Invalid polygon at index ${i}. Supply something [<PointLike>,<PointLike>,<PointLike>]`);
+                return;
             }
-            else
+            poly.forEach(v =>
             {
-                const polyVerts = poly.map(v => Point.from(v).toVertexJs());
-                const polygon = new PolygonJs(polyVerts, {});
-                polygon.setNewNormal(); // flat normal from the polygon plane - see above
-                polygons.push(polygon);
-            }
+                const p = Point.from(v);
+                coords.push(p.x, p.y, p.z);
+            });
+            sizes.push(poly.length);
         });
 
-        return this.from(getCsgrs().MeshJs.fromPolygons(polygons, {}));
+        // each face gets the flat normal of its own plane in the kernel - see above
+        return this.from(getCsgrs().MeshJs.fromFlatPolygons(
+            new Float64Array(coords), new Uint32Array(sizes), {}));
     }
 
     //// FILE IMPORT ////

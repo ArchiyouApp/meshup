@@ -641,6 +641,21 @@ export class MeshJs {
   static teardropCylinder(width: number, length: number, height: number, shape_segments: number, metadata: any): MeshJs;
   toAMFWithColor(object_name: string, units: string, r: number, g: number, b: number): string;
   /**
+   * Build a mesh from polygon faces given as flat arrays, in ONE call across the boundary.
+   *
+   * `coords` holds x,y,z for every face vertex in order; `sizes[i]` is the vertex count of
+   * face `i`. Every face gets a flat normal from its own plane (as `PolygonJs.setNewNormal()`
+   * gives it) and carries `metadata`, as does the mesh.
+   *
+   * Equivalent to building one `PolygonJs` per face and calling `fromPolygons()`, which
+   * crossed into WASM ~10 times per face (a Point3Js, Vector3Js and VertexJs per corner,
+   * the polygon, its normal): for a revolve that was most of its running time.
+   *
+   * A face of fewer than 3 vertices is skipped. Errors when `sizes` does not account for
+   * exactly all of `coords`.
+   */
+  static fromFlatPolygons(coords: Float64Array, sizes: Uint32Array, metadata: any): MeshJs;
+  /**
    * Create a mesh from pre-sampled SDF values on a regular grid.
    *
    * `values` must be laid out as `[z * res_y * res_x + y * res_x + x, ...]`.
@@ -1285,6 +1300,7 @@ export interface InitOutput {
   readonly meshjs_from3MF: (a: number, b: number, c: any) => [number, number, number];
   readonly meshjs_fromAMF: (a: number, b: number, c: any) => [number, number, number];
   readonly meshjs_fromDXF: (a: number, b: number, c: any) => [number, number, number];
+  readonly meshjs_fromFlatPolygons: (a: number, b: number, c: number, d: number, e: any) => [number, number, number];
   readonly meshjs_fromGLTF: (a: number, b: number, c: any, d: number, e: number) => [number, number, number];
   readonly meshjs_fromOBJ: (a: number, b: number, c: any) => [number, number, number];
   readonly meshjs_fromPointsWithHoles: (a: number, b: number, c: number, d: number, e: any) => number;
