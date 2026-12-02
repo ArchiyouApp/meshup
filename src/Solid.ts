@@ -35,6 +35,35 @@ import { TOLERANCE, EDGE_PROJECTION_DEFAULTS, EDGE_PROJECTION_LIMITS,
     ISOMETRY_HLR_STRATEGY_DEFAULT, ISOMETRY_CAM_DEFAULT, BASE_PLANE_NAME_TO_PLANE } from './constants';
 import { getQuality } from './quality';
 
+/** A kernel mesh from planar faces of (N >= 3) vertices, built in ONE call across the WASM
+ *  boundary (MeshJs.fromFlatPolygons); every face gets the flat normal of its own plane.
+ *  Faces of fewer than 3 vertices are skipped with a warning.
+ *
+ *  A plain function rather than a static on Solid on purpose: meshup's own builders (loft,
+ *  extrude) use it through `Solid.from(...)`, and a host that instruments Solid's public
+ *  statics — archiyou's recipe recorder watches every one but `from` — would otherwise see
+ *  those results as made by a public call they never made. */
+export function meshFromFaces(faces: Array<Array<PointLike>>): MeshJs
+{
+    const coords: Array<number> = [];
+    const sizes: Array<number> = [];
+    faces.forEach((face, i) =>
+    {
+        if (!Array.isArray(face) || face.length < 3)
+        {
+            console.warn(`Solid::fromPolygons(): Invalid polygon at index ${i}. Supply something [<PointLike>,<PointLike>,<PointLike>]`);
+            return;
+        }
+        face.forEach(v =>
+        {
+            const p = Point.from(v);
+            coords.push(p.x, p.y, p.z);
+        });
+        sizes.push(face.length);
+    });
+    return getCsgrs().MeshJs.fromFlatPolygons(new Float64Array(coords), new Uint32Array(sizes), {});
+}
+
 export class Solid extends Shape
 {
     // inherits: _id, type, _node, style, metadata from Shape
@@ -276,26 +305,7 @@ export class Solid extends Shape
             throw new Error(`Solid::fromVertices(): Invalid vertices array. Supply something [[<PointLike>,<PointLike>,<PointLike>]]`);
         }
 
-        const coords: Array<number> = [];
-        const sizes: Array<number> = [];
-        verts.forEach((poly, i) =>
-        {
-            if (!Array.isArray(poly) || poly.length < 3)
-            {
-                console.warn(`Solid::fromVertices(): Invalid polygon at index ${i}. Supply something [<PointLike>,<PointLike>,<PointLike>]`);
-                return;
-            }
-            poly.forEach(v =>
-            {
-                const p = Point.from(v);
-                coords.push(p.x, p.y, p.z);
-            });
-            sizes.push(poly.length);
-        });
-
-        // each face gets the flat normal of its own plane in the kernel - see above
-        return this.from(getCsgrs().MeshJs.fromFlatPolygons(
-            new Float64Array(coords), new Uint32Array(sizes), {}));
+        return this.from(meshFromFaces(verts));
     }
 
     //// FILE IMPORT ////

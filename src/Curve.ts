@@ -10,6 +10,7 @@ import { getQuality } from './quality';
 import { SketchJs, Curve3DJs } from "./wasm/meshup";
 
 import { ShapeCollection, getCsgrs, Solid, Importer } from './index';
+import { meshFromFaces } from './Solid'; // used at call time only, so the import cycle is harmless
 import { Shape } from './Shape';
 import type { SceneNode } from './SceneNode';
 import { sceneReplace, sceneAdd, sceneUpdate, sceneCarry, sceneReplaceOrKeep, sceneLayer } from './sceneDecorators';
@@ -4000,7 +4001,7 @@ export class Curve extends Shape
             [a, profile[i + 1], shifted(profile[i + 1]), shifted(a)]);
 
         if (walls.length === 0) { return null; }
-        return Solid.fromPolygons(walls);
+        return Solid.from(meshFromFaces(walls));
     }
 
     /** Loft a ruled surface/solid through this curve and one or more other curves.
@@ -4093,9 +4094,9 @@ export class Curve extends Shape
             if (lastCap)  { faces.push(lastCap); }
         }
 
-        // flat-shaded: Solid.fromPolygons() gives every face its own plane normal
+        // flat-shaded: every face gets its own plane normal
         if (faces.length === 0) { return null; }
-        return Solid.fromPolygons(faces);
+        return Solid.from(meshFromFaces(faces));
     }
 
     /** Ring sample points for a ruled loft, one array per profile, all of the same length.
