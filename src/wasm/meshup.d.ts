@@ -1009,7 +1009,6 @@ export class SketchJs {
   static rightTriangle(width: number, height: number, metadata: any): SketchJs;
   toMultiPolygon(): string;
   static circleWithFlat(radius: number, segments: number, flat_dist: number, metadata: any): SketchJs;
-  sweepComponents(path: any): MeshJs;
   static roundedRectangle(width: number, height: number, corner_radius: number, corner_segments: number, metadata: any): SketchJs;
   static circleWithKeyway(radius: number, segments: number, key_width: number, key_depth: number, metadata: any): SketchJs;
   transformComponents(m00: number, m01: number, m02: number, m03: number, m10: number, m11: number, m12: number, m13: number, m20: number, m21: number, m22: number, m23: number, m30: number, m31: number, m32: number, m33: number): SketchJs;
@@ -1125,6 +1124,11 @@ export class VertexJs {
 export function getTessellationQuality(): Float64Array;
 
 /**
+ * Points along a helix as `[x0,y0,z0, x1,...]` (see `sketch::sweep::helix_points`).
+ */
+export function helixPoints(radius: number, height: number, angle: number, pivot: Float64Array, direction: Float64Array, lefthand: boolean, cone_semi_angle: number | null | undefined, per_turn: number): Float64Array;
+
+/**
  * Import a DXF drawing into native planar curves.
  *
  * LWPOLYLINE and POLYLINE bulges become real arcs, ARC and CIRCLE are exact rather than
@@ -1172,6 +1176,12 @@ export function init_panic_hook(): void;
  * a sampling loop.
  */
 export function setTessellationQuality(segments_per_turn: number, chord_tolerance: number, min_segments: number, max_segments: number): void;
+
+/**
+ * Sweep a profile rigidly along a path (see `sketch::sweep::sweep_profile`). `rings` and
+ * `path` are arrays of `[x, y, z]`, the exterior first; `up` is empty or `[x, y, z]`.
+ */
+export function sweepProfile(rings: any, closed_profile: boolean, path: any, up: Float64Array, solid: boolean, auto_rotate: boolean): MeshJs;
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
@@ -1265,6 +1275,7 @@ export interface InitOutput {
   readonly edgeprojectionresultjs_silhouetteIndices: (a: number) => any;
   readonly edgeprojectionresultjs_visiblePolylines: (a: number) => any;
   readonly getTessellationQuality: () => [number, number];
+  readonly helixPoints: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number) => [number, number];
   readonly importDxfCurves: (a: number, b: number) => [number, number, number];
   readonly importDxfDocument: (a: number, b: number) => [number, number, number, number];
   readonly importSvgCurves: (a: number, b: number) => [number, number, number];
@@ -1462,7 +1473,6 @@ export interface InitOutput {
   readonly sketchjs_star: (a: number, b: number, c: number, d: any) => number;
   readonly sketchjs_supershape: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: any) => number;
   readonly sketchjs_sweep: (a: number, b: number, c: number) => number;
-  readonly sketchjs_sweepComponents: (a: number, b: any) => number;
   readonly sketchjs_teardrop: (a: number, b: number, c: number, d: any) => number;
   readonly sketchjs_text: (a: number, b: number, c: number, d: number, e: number, f: any) => number;
   readonly sketchjs_toArrays: (a: number) => any;
@@ -1475,6 +1485,7 @@ export interface InitOutput {
   readonly sketchjs_trapezoid: (a: number, b: number, c: number, d: number, e: any) => number;
   readonly sketchjs_union: (a: number, b: number) => number;
   readonly sketchjs_xor: (a: number, b: number) => number;
+  readonly sweepProfile: (a: any, b: number, c: any, d: number, e: number, f: number, g: number) => [number, number, number];
   readonly vector3js_abs: (a: number) => number;
   readonly vector3js_add: (a: number, b: number) => number;
   readonly vector3js_angle: (a: number, b: number) => number;
@@ -1497,6 +1508,9 @@ export interface InitOutput {
   readonly vertexjs_position: (a: number) => number;
   readonly vertexjs_toArray: (a: number) => [number, number];
   readonly vertexjs_toString: (a: number) => [number, number];
+  readonly init_panic_hook: () => void;
+  readonly vector3js_new: (a: number, b: number, c: number) => number;
+  readonly setTessellationQuality: (a: number, b: number, c: number, d: number) => void;
   readonly polygonjs_new: (a: number, b: number, c: any) => number;
   readonly point3js_x: (a: number) => number;
   readonly point3js_y: (a: number) => number;
@@ -1516,19 +1530,16 @@ export interface InitOutput {
   readonly vector3js_y: (a: number) => number;
   readonly vector3js_z: (a: number) => number;
   readonly planejs_new: (a: number, b: number) => number;
-  readonly vector3js_new: (a: number, b: number, c: number) => number;
   readonly __wbg_raycasthitjs_free: (a: number, b: number) => void;
   readonly __wbg_vector3js_free: (a: number, b: number) => void;
-  readonly setTessellationQuality: (a: number, b: number, c: number, d: number) => void;
-  readonly init_panic_hook: () => void;
   readonly __wbindgen_malloc: (a: number, b: number) => number;
   readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
   readonly __wbindgen_exn_store: (a: number) => void;
   readonly __externref_table_alloc: () => number;
   readonly __wbindgen_externrefs: WebAssembly.Table;
   readonly __wbindgen_free: (a: number, b: number, c: number) => void;
-  readonly __externref_table_dealloc: (a: number) => void;
   readonly __externref_drop_slice: (a: number, b: number) => void;
+  readonly __externref_table_dealloc: (a: number) => void;
   readonly __wbindgen_start: () => void;
 }
 

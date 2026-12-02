@@ -2,6 +2,7 @@ import { beforeAll, describe, it, expect } from 'vitest';
 import { initAsync } from '../../src/index';
 import { Sketch } from '../../src/Sketch';
 import { Solid } from '../../src/Solid';
+import { Curve } from '../../src/Curve';
 
 beforeAll(async () =>
 {
@@ -129,5 +130,16 @@ describe('Sketch.extend()', () =>
     {
         const s = new Sketch();
         expect(() => s.extend(5)).not.toThrow();
+    });
+});
+
+describe('Sketch.sweep()', () =>
+{
+    it('sweeps an XY sketch from the path start, perpendicular to it', () =>
+    {
+        const solid = makeSquare(10).sweep(Curve.Line([100, 0, 0], [100, 0, 20]))!;
+        expect(solid.bbox().min().toArray()).toEqual([100, 0, 0]);
+        expect(solid.bbox().max().toArray()).toEqual([110, 10, 20]);
+        expect(solid.volume()!).toBeCloseTo(2000, 9);
     });
 });

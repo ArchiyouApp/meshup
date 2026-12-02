@@ -1134,14 +1134,9 @@ impl Curve3DJs
     #[wasm_bindgen(js_name = tessellate)]
     pub fn tessellate(&self, tol: Option<f64>) -> Result<Vec<Point3Js>, JsValue>
     {
-        let local = self.local_points(&tess_quality(tol)).map_err(err)?;
-        Ok(local
-            .iter()
-            .map(|xy| {
-                let w = self.frame.to_world(*xy);
-                Point3Js::new(w.x as f64, w.y as f64, w.z as f64)
-            })
-            .collect())
+        // A non-coplanar polyline gives its true 3D vertices, not their planar projection.
+        let world = self.world_points(&tess_quality(tol)).map_err(err)?;
+        Ok(world.iter().map(|w| Point3Js::new(w.x as f64, w.y as f64, w.z as f64)).collect())
     }
 
     /// Approximate length / perimeter.

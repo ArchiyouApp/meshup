@@ -1,5 +1,5 @@
 file bvh_types_js.rs 121
-file curve_js.rs 1971
+file curve_js.rs 1965
 file edge_projection_js.rs 64
 file matrix_js.rs 81
 file mesh_js.rs 1179
@@ -8,7 +8,7 @@ file mod.rs 53
 file plane_js.rs 136
 file point_js.rs 42
 file polygon_js.rs 149
-file sketch_js.rs 757
+file sketch_js.rs 739
 file vector_js.rs 144
 file vertex_js.rs 66
 fn curve_js.rs Curve3DJs::bbox 21
@@ -45,6 +45,5 @@ fn mesh_js.rs MeshJs::project_edges_section_js 26
 fn mesh_js.rs MeshJs::split_by_plane 13
 fn mesh_js.rs MeshJs::to_arrays 36
 fn sketch_js.rs SketchJs::debug_geometry 84
-fn sketch_js.rs SketchJs::rings 21
 fn sketch_js.rs SketchJs::to_arrays 36
 fn vector_js.rs Vector3Js::rotation_between 20

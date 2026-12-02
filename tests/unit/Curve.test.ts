@@ -2146,3 +2146,85 @@ describe('Curve3DJs.pointsAt() / tangentsAt()', () =>
         expect(Curve.Ellipse(50, 20).inner().pointsAt(new Float64Array([]))).toEqual([]);
     });
 });
+
+describe('Curve.Helix()', () =>
+{
+    it('starts at radius along +X, ends height up, and is 2πr·turns long', () =>
+    {
+        const h = Curve.Helix(5, 15, 3600);
+        expect(h.start().distance([5, 0, 0])).toBeLessThan(1e-9);
+        expect(h.end().distance([5, 0, 15])).toBeLessThan(1e-6);
+        const exact = 10 * Math.hypot(2 * Math.PI * 5, 1.5);
+        // a polyline is a little shorter than the helix through its points
+        expect(h.length()).toBeLessThan(exact);
+        expect(h.length()).toBeGreaterThan(0.99 * exact);
+    });
+
+    it('turns right-handed, or left with lefthand', () =>
+    {
+        expect(Curve.Helix(5, 4, 90).end().y).toBeGreaterThan(4.99);
+        expect(Curve.Helix(5, 4, 90, [0, 0, 0], [0, 0, 1], true).end().y).toBeLessThan(-4.99);
+    });
+
+    it('runs about another direction from OCC\'s X for that axis', () =>
+    {
+        // gp_Ax2 picks X = (0, 0, 1) for main direction +X
+        const h = Curve.Helix(2, 4, 360, [1, 1, 1], [1, 0, 0]);
+        expect(h.start().distance([1, 1, 3])).toBeLessThan(1e-9);
+        expect(h.end().distance([5, 1, 3])).toBeLessThan(1e-6);
+    });
+
+    it('on a cone rises height·cos α and widens height·sin α, as on brep', () =>
+    {
+        const end = Curve.Helix(5, 15, 3600, [0, 0, 0], [0, 0, 1], false, 80).end();
+        const a = 80 * Math.PI / 180;
+        expect(end.z).toBeCloseTo(15 * Math.cos(a), 6);
+        expect(end.x).toBeCloseTo(5 + 15 * Math.sin(a), 6);
+    });
+});
+
+describe('Curve.sweep()', () =>
+{
+    it('a 3D polyline tessellates to its own points, not their projection', () =>
+    {
+        const points = Curve.Helix(5, 15, 720).tessellate();
+        expect(points[1].z).toBeGreaterThan(0);
+        expect(points[points.length - 1].distance([5, 0, 15])).toBeLessThan(1e-9);
+    });
+
+    const tooth = () => Curve.Polyline([4.1, 0, -0.7], [5, 0, 0], [4.1, 0, 0.7]).close();
+    // Pappus with an axial profile: area 0.63 at radius 4.4, ten turns
+    const exact = 0.63 * 2 * Math.PI * 4.4 * 10;
+
+    it('a thread along a helix with up = axis keeps its axial profile', () =>
+    {
+        const thread = tooth().sweep(Curve.Helix(5, 15, 3600), true, false, undefined, [0, 0, 1])!;
+        const bbox = thread.bbox();
+        expect(bbox.min().z).toBeCloseTo(-0.7, 6);
+        expect(bbox.max().z).toBeCloseTo(15.7, 6);
+        expect(bbox.max().x).toBeCloseTo(5, 6);
+        // chordal loss of the polyline helix only
+        expect(thread.volume()!).toBeGreaterThan(0.95 * exact);
+        expect(thread.volume()!).toBeLessThan(exact);
+    });
+
+    it('without up the profile twists along the helix (why up exists)', () =>
+    {
+        const thread = tooth().sweep(Curve.Helix(5, 15, 3600), true, false)!;
+        expect(Math.abs(thread.bbox().max().z - 15.7)).toBeGreaterThan(0.05);
+    });
+
+    it('an open profile gives walls only', () =>
+    {
+        const wall = Curve.Line([0, 0, 0], [2, 0, 0]).sweep(Curve.Line([0, 0, 0], [0, 0, 3]), true, false)!;
+        expect(wall.bbox().max().toArray()).toEqual([2, 0, 3]);
+    });
+
+    it('alignToPath puts the profile at the path start first', () =>
+    {
+        const square = Curve.Polyline([10, 10, 0], [12, 10, 0], [12, 12, 0], [10, 12, 0]).close();
+        const swept = square.sweep(Curve.Line([0, 0, 0], [0, 0, 5]), true, true, 'center')!;
+        expect(swept.bbox().center().distance([0, 0, 2.5])).toBeLessThan(1e-9);
+        expect(swept.volume()!).toBeCloseTo(20, 9);
+    });
+});

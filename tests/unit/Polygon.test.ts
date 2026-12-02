@@ -659,3 +659,16 @@ describe('Polygon.difference() / subtract()', () =>
         expect(() => (pl as any).difference(42)).toThrow();
     });
 });
+
+describe('Polygon.sweep()', () =>
+{
+    it('along a straight line equals extrude()', () =>
+    {
+        const square = () => new Polygon([[0, 0, 0], [2, 0, 0], [2, 3, 0], [0, 3, 0]]);
+        const swept = square().sweep(Curve.Line([1, 1, 0], [1, 1, 5]))!;
+        const extruded = square().extrude(5);
+        expect(swept.volume()!).toBeCloseTo(extruded.volume()!, 9);
+        expect(swept.bbox().min().toArray()).toEqual(extruded.bbox().min().toArray());
+        expect(swept.bbox().max().toArray()).toEqual(extruded.bbox().max().toArray());
+    });
+});

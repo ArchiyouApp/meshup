@@ -102,35 +102,7 @@ impl SketchJs {
     #[wasm_bindgen(js_name = rings)]
     pub fn rings(&self) -> JsValue {
         let out = js_sys::Array::new();
-        for geom in &self.inner.geometry.0 {
-            match geom {
-                Geometry::Polygon(p) => {
-                    push_ring_2d(&out, &p.exterior().0, true);
-                    for hole in p.interiors() {
-                        push_ring_2d(&out, &hole.0, true);
-                    }
-                }
-                Geometry::MultiPolygon(mp) => {
-                    for p in &mp.0 {
-                        push_ring_2d(&out, &p.exterior().0, true);
-                        for hole in p.interiors() {
-                            push_ring_2d(&out, &hole.0, true);
-                        }
-                    }
-                }
-                Geometry::LineString(ls) => push_ring_2d(&out, &ls.0, false),
-                Geometry::MultiLineString(mls) => {
-                    for ls in &mls.0 {
-                        push_ring_2d(&out, &ls.0, false);
-                    }
-                }
-                Geometry::Line(l) => {
-                    let coords = [l.start, l.end];
-                    push_ring_2d(&out, &coords, false);
-                }
-                _ => {} // Point / MultiPoint / GeometryCollection / Rect / Triangle
-            }
-        }
+        self.inner.rings().iter().for_each(|(coords, closed)| push_ring_2d(&out, coords, *closed));
         out.into()
     }
 
@@ -410,18 +382,6 @@ impl SketchJs {
     pub fn sweep(&self, path: Vec<Point3Js>) -> MeshJs {
         // Move the inner nalgebra points out of the wrappers.
         let path_points: Vec<Point3<Real>> = path.into_iter().map(|p| p.inner).collect();
-        let mesh = self.inner.sweep(&path_points);
-        MeshJs { inner: mesh }
-    }
-
-    #[wasm_bindgen(js_name=sweepComponents)]
-    pub fn sweep_components(&self, path: JsValue) -> MeshJs {
-        // Parse the path from a JS array of [x, y, z] coordinates.
-        let path_vec: Vec<[f64; 3]> = from_value(path).unwrap_or_else(|_| vec![]);
-        let path_points: Vec<Point3<Real>> = path_vec
-            .into_iter()
-            .map(|[x, y, z]| Point3::new(x as Real, y as Real, z as Real))
-            .collect();
         let mesh = self.inner.sweep(&path_points);
         MeshJs { inner: mesh }
     }
@@ -938,4 +898,29 @@ impl SketchJs {
             out
         }
     }
+}
+
+/// Points along a helix as `[x0,y0,z0, x1,...]` (see `sketch::sweep::helix_points`).
+#[wasm_bindgen(js_name = helixPoints)]
+pub fn helix_points(radius: Real, height: Real, angle: Real, pivot: Vec<f64>, direction: Vec<f64>,
+                    lefthand: bool, cone_semi_angle: Option<f64>, per_turn: usize) -> Vec<f64>
+{
+    let at = |v: &[f64]| Vector3::new(v[0], v[1], v[2]);
+    crate::sketch::sweep::helix_points(radius, height, angle, Point3::from(at(&pivot)), at(&direction),
+                                       lefthand, cone_semi_angle, per_turn)
+        .iter().flat_map(|p| [p.x, p.y, p.z]).collect()
+}
+
+/// Sweep a profile rigidly along a path (see `sketch::sweep::sweep_profile`). `rings` and
+/// `path` are arrays of `[x, y, z]`, the exterior first; `up` is empty or `[x, y, z]`.
+#[wasm_bindgen(js_name = sweepProfile)]
+pub fn sweep_profile(rings: JsValue, closed_profile: bool, path: JsValue, up: Vec<f64>, solid: bool,
+                     auto_rotate: bool) -> Result<MeshJs, JsValue>
+{
+    let pts = |r: Vec<[f64; 3]>| r.into_iter().map(Point3::from).collect::<Vec<Point3<Real>>>();
+    let rings: Vec<Vec<Point3<Real>>> = from_value::<Vec<Vec<[f64; 3]>>>(rings)?.into_iter().map(pts).collect();
+    let path = pts(from_value(path)?);
+    let up = (up.len() == 3).then(|| Vector3::new(up[0], up[1], up[2]));
+    let mesh = crate::sketch::sweep::sweep_profile(&rings, closed_profile, &path, up, solid, auto_rotate, None);
+    Ok(MeshJs { inner: mesh })
 }

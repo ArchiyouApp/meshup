@@ -3743,14 +3743,6 @@ export class SketchJs {
         return SketchJs.__wrap(ret);
     }
     /**
-     * @param {any} path
-     * @returns {MeshJs}
-     */
-    sweepComponents(path) {
-        const ret = wasm.sketchjs_sweepComponents(this.__wbg_ptr, path);
-        return MeshJs.__wrap(ret);
-    }
-    /**
      * @param {number} width
      * @param {number} height
      * @param {number} corner_radius
@@ -4555,6 +4547,29 @@ export function getTessellationQuality() {
 }
 
 /**
+ * Points along a helix as `[x0,y0,z0, x1,...]` (see `sketch::sweep::helix_points`).
+ * @param {number} radius
+ * @param {number} height
+ * @param {number} angle
+ * @param {Float64Array} pivot
+ * @param {Float64Array} direction
+ * @param {boolean} lefthand
+ * @param {number | null | undefined} cone_semi_angle
+ * @param {number} per_turn
+ * @returns {Float64Array}
+ */
+export function helixPoints(radius, height, angle, pivot, direction, lefthand, cone_semi_angle, per_turn) {
+    const ptr0 = passArrayF64ToWasm0(pivot, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ptr1 = passArrayF64ToWasm0(direction, wasm.__wbindgen_malloc);
+    const len1 = WASM_VECTOR_LEN;
+    const ret = wasm.helixPoints(radius, height, angle, ptr0, len0, ptr1, len1, lefthand, !isLikeNone(cone_semi_angle), isLikeNone(cone_semi_angle) ? 0 : cone_semi_angle, per_turn);
+    var v3 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+    wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+    return v3;
+}
+
+/**
  * Import a DXF drawing into native planar curves.
  *
  * LWPOLYLINE and POLYLINE bulges become real arcs, ARC and CIRCLE are exact rather than
@@ -4650,6 +4665,27 @@ export function init_panic_hook() {
  */
 export function setTessellationQuality(segments_per_turn, chord_tolerance, min_segments, max_segments) {
     wasm.setTessellationQuality(segments_per_turn, chord_tolerance, min_segments, max_segments);
+}
+
+/**
+ * Sweep a profile rigidly along a path (see `sketch::sweep::sweep_profile`). `rings` and
+ * `path` are arrays of `[x, y, z]`, the exterior first; `up` is empty or `[x, y, z]`.
+ * @param {any} rings
+ * @param {boolean} closed_profile
+ * @param {any} path
+ * @param {Float64Array} up
+ * @param {boolean} solid
+ * @param {boolean} auto_rotate
+ * @returns {MeshJs}
+ */
+export function sweepProfile(rings, closed_profile, path, up, solid, auto_rotate) {
+    const ptr0 = passArrayF64ToWasm0(up, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.sweepProfile(rings, closed_profile, path, ptr0, len0, solid, auto_rotate);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return MeshJs.__wrap(ret[0]);
 }
 
 const EXPECTED_RESPONSE_TYPES = new Set(['basic', 'cors', 'default']);

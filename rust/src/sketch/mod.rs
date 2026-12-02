@@ -18,6 +18,7 @@ use std::fmt::Debug;
 use std::sync::OnceLock;
 
 pub mod extrudes;
+pub mod sweep;
 pub mod shapes;
 
 #[cfg(feature = "hershey-text")]
@@ -48,6 +49,28 @@ pub struct Sketch<S> {
 }
 
 impl<S: Clone + Send + Sync + Debug> Sketch<S> {
+    /// Every ring of the sketch with whether it is closed: polygon exteriors and holes as
+    /// separate closed rings, line strings and lines as open ones. Points, rects, triangles
+    /// and nested collections are left out.
+    pub fn rings(&self) -> Vec<(Vec<geo::Coord<Real>>, bool)> {
+        use geo::Geometry;
+        let polygon = |p: &geo::Polygon<Real>| {
+            std::iter::once(p.exterior()).chain(p.interiors()).map(|r| (r.0.clone(), true)).collect::<Vec<_>>()
+        };
+        self.geometry
+            .0
+            .iter()
+            .flat_map(|geom| match geom {
+                Geometry::Polygon(p) => polygon(p),
+                Geometry::MultiPolygon(mp) => mp.0.iter().flat_map(polygon).collect(),
+                Geometry::LineString(ls) => vec![(ls.0.clone(), false)],
+                Geometry::MultiLineString(mls) => mls.0.iter().map(|ls| (ls.0.clone(), false)).collect(),
+                Geometry::Line(l) => vec![(vec![l.start, l.end], false)],
+                _ => Vec::new(),
+            })
+            .collect()
+    }
+
     /// Take the [`geo::Polygon`]'s from the `CSG`'s geometry collection
     pub fn to_multipolygon(&self) -> MultiPolygon<Real> {
         let polygons = self

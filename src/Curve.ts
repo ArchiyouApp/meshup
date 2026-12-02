@@ -411,6 +411,25 @@ export class Curve extends Shape
 
     }
 
+    /** A helix about `direction` through `pivot`, as brep's `helix()`: it starts at `radius`
+     *  along OCC's X direction for that axis (+X for +Z), turns `angle` degrees (right hand,
+     *  or left with `lefthand`) and rises `height`. With `coneSemiAngle` (degrees) it runs on a
+     *  cone: per turn the radius grows by `pitch·sin α` and the height by `pitch·cos α`, so it
+     *  ends `height·cos α` high, as on brep. A 3D polyline with the quality profile's
+     *  `curveSegmentsPerTurn` points a turn (at least 8). */
+    static Helix(radius: number = 50, height: number = 100, angle: number = 360, pivot: PointLike = [0,0,0],
+                 direction: PointLike = [0,0,1], lefthand: boolean = false, coneSemiAngle?: number): Curve
+    {
+        if([radius, height, angle].some(n => typeof n !== 'number' || !Number.isFinite(n)) || !isPointLike(pivot) || !isPointLike(direction))
+        {
+            throw new Error('Curve.Helix(): Invalid input. Please supply numbers for radius, height and angle, and PointLikes for pivot and direction.');
+        }
+        const flat = getCsgrs().helixPoints(radius, height, angle,
+                        Float64Array.from(Point.from(pivot).toArray()), Float64Array.from(Vector.from(direction).toArray()),
+                        lefthand, coneSemiAngle ?? null, getQuality().curveSegmentsPerTurn);
+        return Curve.Polyline(Array.from({ length: flat.length / 3 }, (_, i) => [flat[3*i], flat[3*i+1], flat[3*i+2]] as PointLike));
+    }
+
     /** Build a full ellipse (closed) with semi-axes `radiusX` (major direction)
      *  and `radiusY` (minor direction), its major axis rotated `rotation` degrees
      *  in-plane, centred at `center`, in the plane whose normal is `normal`.
@@ -4330,6 +4349,38 @@ export class Curve extends Shape
 
         if (faces.length === 0) { return null; }
         return Solid.fromPolygons(faces);
+    }
+
+    /** Sweep this curve along a path, as brep's `sweep()`: the profile is carried rigidly,
+     *  so it keeps its place relative to the path's start and does not have to stand
+     *  perpendicular to it.
+     *
+     *  - **Closed profile** → a solid (with `solid`), its interior holes swept along as
+     *    cavities. A closed path gets no end caps.
+     *  - **Open profile** → walls only.
+     *
+     *  @param path        The Curve to sweep along.
+     *  @param solid       Cap the ends (default true).
+     *  @param autoRotate  First turn the profile so it faces along the path's start (default
+     *                     true). Changes nothing when `up` is given, as on brep.
+     *  @param alignToPath Align a copy of the profile to the path's start first, e.g. 'center'.
+     *  @param up          A fixed direction every frame is built from. Give the axis of a helix
+     *                     path to keep a thread profile in its axial plane; left out, the frame
+     *                     follows the path by parallel transport.
+     *  @returns A new Solid, or null on invalid input. */
+    @sceneReplace
+    sweep(path: Curve, solid: boolean = true, autoRotate: boolean = true, alignToPath?: string|PointLike, up?: PointLike): Solid | null
+    {
+        if (!(path instanceof Curve))
+        {
+            throw new Error('Curve.sweep(): Invalid path. Please supply a Curve instance.');
+        }
+        if (!this._curve) { return null; }
+        const profile = alignToPath ? this.copy().align(path.start(), alignToPath) : this;
+        const points = (c: Curve) => c.tessellate().map(p => p.toArray());
+        const mesh = getCsgrs().sweepProfile([points(profile), ...profile.holes().map(points)], profile.isClosed(),
+                        points(path), Float64Array.from(up ? Vector.from(up).toArray() : []), solid, autoRotate);
+        return Solid.from(mesh);
     }
 
     /** Resolve the axis a revolve turns around, from whatever the caller gave:

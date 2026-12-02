@@ -1277,6 +1277,26 @@ export class Polygon extends Shape
         return profile.revolve(angle, axisStart, axisEnd, segments);
     }
 
+    /**
+     * Sweep this polygon along a path into a Solid, as Curve.sweep(): the boundary is carried
+     * rigidly, interior holes along with it.
+     *
+     * @param path        The Curve to sweep along.
+     * @param solid       Cap the ends (default true).
+     * @param autoRotate  Turn the profile to face along the path's start first (default true).
+     * @param alignToPath Align a copy to the path's start first, e.g. 'center'.
+     * @param up          A fixed direction for every frame, such as a helix axis.
+     */
+    @sceneReplace
+    sweep(path: Curve, solid: boolean = true, autoRotate: boolean = true, alignToPath?: string|PointLike, up?: PointLike): Solid | null
+    {
+        // Curve.sweep() is @sceneReplace too, but this boundary Curve is a throwaway that was
+        // never added to a scene, so nothing gets replaced there — only this Polygon is.
+        const profile = this.toCurve();
+        this._holeCurves().forEach( hole => profile.addHole(hole));
+        return profile.sweep(path, solid, autoRotate, alignToPath, up);
+    }
+
     /** Rotate this polygon so it lies flat on the XY plane (its normal pointing +Z) and drop
      *  it onto z = 0. Unlike Solid.layflat(), which has to guess the thin axis from an oriented
      *  bounding box, a Polygon has an exact plane normal to rotate. Mutates and returns `this`. */
