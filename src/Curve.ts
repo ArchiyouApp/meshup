@@ -107,9 +107,6 @@ export class Curve extends Shape
     /** The curve geometry — a native hypercurve-backed planar 3D curve. */
     _curve: Curve3DJs|undefined = undefined;
 
-    /** Interior hole curves (e.g. from boolean difference where one curve contains the other) */
-    private _holes: Array<Curve> = [];
-
     constructor()
     {
         super();
@@ -139,13 +136,14 @@ export class Curve extends Shape
         return (this.inner() as any).__wbg_ptr;
     }
 
-    /** Update internal curve */
+    /** Update internal curve. Holes live in the kernel curve, so they come with it: whatever
+     *  holes `c` has replace this Curve's. Kernel curves are never mutated in place (every
+     *  operation, withHole() included, returns a new one), so sharing `c`'s with it is safe. */
     update(c:Curve|Curve3DJs): this
     {
         if(c instanceof Curve)
         {
             this._curve = c._curve;
-            this._holes = c._holes.map(h => h.copy());
         }
         else if(c instanceof Curve3DJs)
         {
@@ -154,22 +152,42 @@ export class Curve extends Shape
         return this
     }
 
-    /** Get interior hole curves (if any, e.g. from boolean difference creating a hole) */
+    /** Get interior hole curves (if any, e.g. from boolean difference creating a hole).
+     *
+     *  The holes belong to the kernel curve, which transforms them together with the
+     *  boundary. What comes back are fresh COPIES: changing one does not change this Curve —
+     *  use addHole() / removeHoles() for that. */
     holes(): Array<Curve>
     {
-        return this._holes;
+        if (!this._curve) { return []; }
+        return (this._curve.holes() as Array<Curve3DJs>).map(h => Curve.fromCsgrs(h));
     }
 
     /** Check if this curve has interior holes */
     hasHoles(): boolean
     {
-        return this._holes.length > 0;
+        return !!this._curve && this._curve.holeCount() > 0;
     }
 
-    /** Add an interior hole curve */
+    /** Add an interior hole curve. A copy of the hole's geometry is taken, so the hole Curve
+     *  passed in stays independent; it must be closed. */
     addHole(hole: Curve): this
     {
-        this._holes.push(hole);
+        return this.update(this.inner().withHole(hole.inner()));
+    }
+
+    /** Drop all interior holes, keeping the boundary. */
+    removeHoles(): this
+    {
+        return this.hasHoles() ? this.update(this.inner().withoutHoles()) : this;
+    }
+
+    /** Copy the given holes onto this Curve, replacing any it has — for the operations that
+     *  rebuild the boundary from scratch (resampling) but keep the region's holes. */
+    private _setHoles(holes: Array<Curve>): this
+    {
+        this.removeHoles();
+        holes.forEach(h => this.addHole(h));
         return this;
     }
 
@@ -177,7 +195,6 @@ export class Curve extends Shape
     {
         const newCurve = new Curve();
         newCurve._curve = this._curve?.clone();
-        newCurve._holes = this._holes.map(h => h._copy());
         newCurve.style.merge(this.style.explicitData() as any);
         newCurve.metadata = { ...this.metadata }; // copy metadata (name, subtype), like Solid and Polygon do
 
@@ -1043,8 +1060,7 @@ export class Curve extends Shape
         // that cannot be computed exactly is `undefined`, which every caller already handles.
         try
         {
-            const holesArea = this._holes.reduce((sum, hole) => sum + Math.abs(hole.inner().area()), 0);
-            return Math.max(0, Math.abs(this.inner().area()) - holesArea);
+            return this.inner().regionArea();
         }
         catch (e)
         {
@@ -1764,17 +1780,14 @@ export class Curve extends Shape
                         : Point.from(px); // throws error if invalid
 
         if(!vec){ throw new Error('Curve.translate(): Invalid translation input. Please use PointLike or valid offset coordinates.'); }
+        // the kernel curve carries its holes, so they travel with the boundary
         this.update(this.inner().translate(vec.toVector3Js()));
-        this._holes.forEach(h => h.translate(vec));  // a hole travels with its boundary
         return this;
     }
 
-    /** Move the BOUNDARY only, leaving any holes where they are.
-     *
-     *  The pivot shuffle inside rotateAround() / scale() / projectOnto() runs on this rather than
-     *  on translate(): those methods transform each hole themselves (about the same pivot), and a
-     *  hole that was also carried along by the shuffle would be transformed twice. */
-    private _translateBoundary(dx: number, dy: number, dz: number): this
+    /** Translate by plain components — the pivot shuffle of rotateAround() / scale(). Holes
+     *  go along: they are part of the kernel curve. */
+    private _shift(dx: number, dy: number, dz: number): this
     {
         return this.update(this.inner().translate(new Point(dx, dy, dz).toVector3Js()));
     }
@@ -1830,8 +1843,9 @@ export class Curve extends Shape
         // `circle(20).move(100, 100, 10).rotateX(90)` turns the circle where it stands instead
         // of swinging it around the world origin. rotate() is the origin-based turn.
         const p = pivot ? Point.from(pivot) : this.center();
-        const holes = this._holes;      // held aside: update() with a Curve would drop them
-        this._translateBoundary(-p.x, -p.y, -p.z);
+        // Holes need no handling: every step below is a kernel transform, which moves them
+        // with the boundary — about the same pivot.
+        this._shift(-p.x, -p.y, -p.z);
 
         if (typeof axis === 'string')
         {
@@ -1848,12 +1862,10 @@ export class Curve extends Shape
             const axVec = Point.from(axis).toVector().normalize();
             const half = rad(angleDeg) / 2;
             const s = Math.sin(half);
-            this._rotateQuaternionBoundary(Math.cos(half), axVec.x * s, axVec.y * s, axVec.z * s);
+            this.rotateQuaternion(Math.cos(half), axVec.x * s, axVec.y * s, axVec.z * s);
         }
 
-        this._translateBoundary(p.x, p.y, p.z);
-        // the RESOLVED pivot, so a hole turns with its boundary instead of about its own centre
-        this._holes = holes.map(h => h.rotateAround(angleDeg, axis, p));
+        this._shift(p.x, p.y, p.z);
         return this;
     }
 
@@ -1862,17 +1874,7 @@ export class Curve extends Shape
      */
     override rotateQuaternion(wOrObj: number | {w: number, x: number, y: number, z: number}, x?: number, y?: number, z?: number): this
     {
-        const holes = this._holes;
-        this._rotateQuaternionBoundary(wOrObj, x, y, z);
-        // Holes turn by the same quaternion about the same world origin, so the region keeps its
-        // shape — this is one rigid rotation of the whole thing, not a turn per curve.
-        this._holes = holes.map(h => h.rotateQuaternion(wOrObj as any, x, y, z));
-        return this;
-    }
-
-    /** Turn the BOUNDARY only — see _translateBoundary() for why the pivot shuffle needs this. */
-    private _rotateQuaternionBoundary(wOrObj: number | {w: number, x: number, y: number, z: number}, x?: number, y?: number, z?: number): this
-    {
+        // One rigid rotation of the whole region: the kernel turns the holes with the boundary.
         if (typeof wOrObj === 'number')
         {
             return this.update(this.inner().rotateQuaternion(wOrObj, x!, y!, z!));
@@ -1994,27 +1996,23 @@ export class Curve extends Shape
     override scale(factor: number | PointLike, origin?: PointLike): this
     {
         const o = origin ? Point.from(origin) : this.center();
-        const holes = this._holes;      // held aside: the boundary work below can replace them
-
-        this._scaleBoundary(factor, o);
-
-        // A hole scales with its boundary, about the SAME origin — otherwise it keeps its old
-        // size (or, scaled about its own centre, drifts out of the region it belongs to).
-        this._holes = holes.map(h => h.scale(factor, o));
-        return this;
+        return this._scaleAbout(factor, o);
     }
 
-    /** Scale the BOUNDARY only, about an already-resolved origin. */
-    private _scaleBoundary(factor: number | PointLike, o: Point): this
+    /** Scale about an already-resolved origin. Holes scale with the boundary about that SAME
+     *  origin — otherwise a hole keeps its old size, or, scaled about its own centre, drifts
+     *  out of the region it belongs to. The exact paths get that from the kernel; the
+     *  resampling fallback rebuilds the boundary and has to scale the holes itself. */
+    private _scaleAbout(factor: number | PointLike, o: Point): this
     {
         const [sx, sy, sz] = (typeof factor === 'number') ? [factor, factor, factor] : [Point.from(factor).x, Point.from(factor).y, Point.from(factor).z];
         const uniform = Math.abs(sx - sy) < 1e-9 && Math.abs(sy - sz) < 1e-9;
         if (uniform)
         {
             // A uniform scale IS a similarity, which hypercurve applies natively.
-            this._translateBoundary(-o.x, -o.y, -o.z);
+            this._shift(-o.x, -o.y, -o.z);
             this.update(this.inner().scale(sx));
-            this._translateBoundary(o.x, o.y, o.z);
+            this._shift(o.x, o.y, o.z);
             return this;
         }
 
@@ -2035,11 +2033,12 @@ export class Curve extends Shape
                 console.warn(`Curve::scale(): exact non-uniform scale unavailable ("${e}"); resampling.`);
             }
         }
-        this._translateBoundary(-o.x, -o.y, -o.z);
+        const holes = this.holes().map(h => h._scaleAbout(factor, o));
+        this._shift(-o.x, -o.y, -o.z);
         const pts = this.tessellate().map(p => [p.x * sx, p.y * sy, p.z * sz] as [number, number, number]);
         this.update(Curve.Polyline(pts));
-        this._translateBoundary(o.x, o.y, o.z);
-        return this;
+        this._shift(o.x, o.y, o.z);
+        return this._setHoles(holes);
     }
 
     /** Reverse the direction of this curve (swap start/end).
@@ -2067,12 +2066,8 @@ export class Curve extends Shape
         // A reflection is an isometry of the curve's plane, so only the plane moves — the
         // geometry in it is untouched and a mirrored circle stays a circle. This used to
         // reflect the tessellated boundary and rebuild a ~500-segment polyline.
-        const holes = this._holes;      // held aside: update() with a Curve drops them
-        this.update(Curve.fromCsgrs(this.inner().mirror(n.toVector3Js(), planePos.toPoint3Js())));
-        // the RESOLVED plane position, so a hole mirrors with its boundary rather than about its
-        // own centre — and captured first, or there would be no holes left to mirror
-        this._holes = holes.map(h => h.mirror(dir, planePos));
-        return this;
+        // The kernel mirrors the holes across the same plane.
+        return this.update(this.inner().mirror(n.toVector3Js(), planePos.toPoint3Js()));
     }
 
     mirrorX(pos?: number): this
@@ -2133,20 +2128,17 @@ export class Curve extends Shape
         {
             const start = this.start();
             const signed = (start.x - origin.x) * n.x + (start.y - origin.y) * n.y + (start.z - origin.z) * n.z;
-            const holes = this._holes;
-            this._translateBoundary(-signed * n.x, -signed * n.y, -signed * n.z);
-            this._holes = holes.map(h => h.projectOnto(plane));  // each hole makes the same trip
-            return this;
+            // holes are coplanar with the boundary, so the same translation carries them
+            return this._shift(-signed * n.x, -signed * n.y, -signed * n.z);
         }
 
         // An oblique projection compresses one in-plane direction, so it is not a
         // similarity. hypercurve's only general affine is on CurveRegion2, which needs a
         // closed curve; anything else resamples.
         const pts = this.tessellate().map(p => projectPoint(p));
-        const holes = this._holes;      // held aside: update() with a Curve drops them
+        const holes = this.holes().map(h => h.projectOnto(plane));  // resampled the same way
         this.update(Curve.Polyline(pts.map(p => [p.x, p.y, p.z] as [number, number, number])));
-        this._holes = holes.map(h => h.projectOnto(plane));
-        return this;
+        return this._setHoles(holes);
     }
 
     /** Flatten this Curve onto a coordinate plane: project it onto the plane through the
@@ -3044,9 +3036,9 @@ export class Curve extends Shape
                 // without auto-registering (the caller/editor places the results); we
                 // then swap in the region's geometry. Mirrors replicate()/array().
                 const exterior = this._copy();
-                exterior.update(Curve._withoutSeamVertices(rg.exterior as Curve3DJs));
-                exterior._holes = (rg.holes() as Array<Curve3DJs>)
-                                    .map(h => Curve.fromCsgrs(Curve._withoutSeamVertices(h)));
+                const holes = (rg.holes() as Array<Curve3DJs>).map(h => Curve._withoutSeamVertices(h));
+                exterior.update(holes.reduce((ext, h) => ext.withHole(h),
+                                             Curve._withoutSeamVertices(rg.exterior as Curve3DJs)));
                 return exterior;
             });
 
@@ -3718,7 +3710,7 @@ export class Curve extends Shape
      *  or a curve that only touches a closed one. Null when they do not meet at all. */
     private static _crossingVertices(a: Curve, b: Curve): ShapeCollection<Vertex>|null
     {
-        const hits = [b, ...b._holes].flatMap(boundary => a._intersectPoints(boundary) ?? []);
+        const hits = [b, ...b.holes()].flatMap(boundary => a._intersectPoints(boundary) ?? []);
         return hits.length ? new ShapeCollection<Vertex>(...hits.map(p => new Vertex(p))) : null;
     }
 
@@ -3735,7 +3727,7 @@ export class Curve extends Shape
         // The outline AND every hole in it: a hole boundary is a place where the curve leaves the
         // region just as much as the outline is, and it is a separate Curve, so a split against
         // the region knows nothing about it.
-        const pieces = Curve._cutAtBoundaries(open, [region, ...region._holes]);
+        const pieces = Curve._cutAtBoundaries(open, [region, ...region.holes()]);
 
         const inside = pieces.filter(piece =>
         {
@@ -3843,7 +3835,7 @@ export class Curve extends Shape
 
         if(!Curve._pointInRing2D(local(p), ring.map(local))){ return false; }
 
-        return !this._holes.some(hole => hole.containsPoint(point, tolerance));
+        return !this.holes().some(hole => hole.containsPoint(point, tolerance));
     }
 
     /** Even-odd crossing test of a 2D point against a closed 2D ring. */
@@ -4342,7 +4334,7 @@ export class Curve extends Shape
 
         // Hole rings are wound against the boundary, so their walls face into the cavity they
         // cut rather than out of it.
-        const rings = [boundary, ...this._holes.map( hole =>
+        const rings = [boundary, ...this.holes().map( hole =>
         {
             const ring = this._loftRings([hole])[0];
             return (_newellNormal(ring).dot(winding) > 0) ? [...ring].reverse() : ring;
@@ -4518,7 +4510,7 @@ export class Curve extends Shape
 
         if (this.hasHoles())
         {
-            this._holes.forEach(hole =>
+            this.holes().forEach(hole =>
             {
                 const holePoints = hole.tessellate(tolerance);
                 if (holePoints.length >= 3)
@@ -5030,7 +5022,7 @@ export class Curve extends Shape
         const parts = [this._outlinePathData(flipY, fmt)];
         if (withHoles)
         {
-            this._holes.forEach(h => parts.push(h._outlinePathData(flipY, fmt)));
+            this.holes().forEach(h => parts.push(h._outlinePathData(flipY, fmt)));
         }
         return parts.filter(p => p.length > 0).join(' ');
     }
@@ -5048,9 +5040,7 @@ export class Curve extends Shape
      *  After `dispose()` the curve is unusable: `inner()` will throw. */
     dispose(): void
     {
-        this._holes.forEach(h => h.dispose());
-        this._holes = [];
-
+        // the holes are owned by the kernel curve and go with it
         if (this._curve)
         {
             (this._curve as unknown as { free?: () => void }).free?.();
@@ -5075,8 +5065,8 @@ export class Curve extends Shape
     toData(): CurveData
     {
         const P = (p: { x: number; y: number; z: number }): PointData => [p.x, p.y, p.z];
-        const holes = this._holes.length
-            ? { holes: this._holes.map(h => h.toData()) }
+        const holes = this.hasHoles()
+            ? { holes: this.holes().map(h => h.toData()) }
             : {};
 
         const cps = this.controlPoints();

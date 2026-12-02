@@ -43,6 +43,10 @@ export class Curve3DJs {
    */
   closePath(): Curve3DJs;
   /**
+   * Number of interior holes.
+   */
+  holeCount(): number;
+  /**
    * Unit tangent at normalised arc-length parameter `t` in `[0, 1]`.
    */
   tangentAt(t: number): Vector3Js;
@@ -55,6 +59,11 @@ export class Curve3DJs {
    * normal is `normal`.
    */
   static makeCircle(radius: number, center: Point3Js, normal: Vector3Js): Curve3DJs;
+  /**
+   * The area the region encloses: the boundary's unsigned area minus that of every hole,
+   * never below zero. `area()` stays the boundary's own signed area.
+   */
+  regionArea(): number;
   /**
    * Rotate the curve by `angle` radians about a world axis through the origin.
    * A planar curve rotates rigidly, so only its frame changes.
@@ -110,6 +119,10 @@ export class Curve3DJs {
    * Number of exact spans.
    */
   segmentCount(): number;
+  /**
+   * A copy of this curve without any holes — the bare boundary.
+   */
+  withoutHoles(): Curve3DJs;
   /**
    * Defining vertices (span endpoints) as 3D points.
    *
@@ -389,6 +402,10 @@ export class Curve3DJs {
    */
   hasArcs(): boolean;
   /**
+   * Copies of the interior holes (empty for a curve without any).
+   */
+  holes(): Curve3DJs[];
+  /**
    * Construct a circular arc through three 3D points (open).
    */
   static makeArc(start: Point3Js, mid: Point3Js, end: Point3Js): Curve3DJs;
@@ -419,6 +436,15 @@ export class Curve3DJs {
    * Translate the curve by a world-space vector (moves the frame origin).
    */
   translate(offset: Vector3Js): Curve3DJs;
+  /**
+   * A copy of this curve with a copy of `hole` added to its holes.
+   *
+   * Returns a new curve rather than mutating: the TypeScript layer shares one kernel
+   * curve between wrappers (`update(otherCurve)`), and a hole added in place would
+   * appear on every wrapper holding it. A hole must be a closed curve; whether it lies
+   * inside the boundary is the caller's business, as it always was.
+   */
+  withHole(hole: Curve3DJs): Curve3DJs;
 }
 
 export class CurveImportJs {
@@ -1176,6 +1202,8 @@ export interface InitOutput {
   readonly curve3djs_fillet: (a: number, b: number, c: number, d: number) => [number, number, number];
   readonly curve3djs_getOnPlane: (a: number) => [number, number];
   readonly curve3djs_hasArcs: (a: number) => number;
+  readonly curve3djs_holeCount: (a: number) => number;
+  readonly curve3djs_holes: (a: number) => [number, number];
   readonly curve3djs_intersect: (a: number, b: number, c: number, d: number) => [number, number, number, number];
   readonly curve3djs_isPlanar: (a: number) => number;
   readonly curve3djs_knots: (a: number) => [number, number];
@@ -1195,6 +1223,7 @@ export interface InitOutput {
   readonly curve3djs_paramClosestToPoint: (a: number, b: number) => [number, number, number];
   readonly curve3djs_pointAt: (a: number, b: number) => [number, number, number];
   readonly curve3djs_pointsAt: (a: number, b: number, c: number) => [number, number, number, number];
+  readonly curve3djs_regionArea: (a: number) => [number, number, number];
   readonly curve3djs_reverse: (a: number) => [number, number, number];
   readonly curve3djs_rotateAxis: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
   readonly curve3djs_rotateQuaternion: (a: number, b: number, c: number, d: number, e: number) => number;
@@ -1213,6 +1242,8 @@ export interface InitOutput {
   readonly curve3djs_translate: (a: number, b: number) => number;
   readonly curve3djs_trim: (a: number, b: number, c: number) => [number, number, number];
   readonly curve3djs_weights: (a: number) => [number, number];
+  readonly curve3djs_withHole: (a: number, b: number) => [number, number, number];
+  readonly curve3djs_withoutHoles: (a: number) => number;
   readonly curveimportjs_takeCurves: (a: number) => [number, number];
   readonly curveimportjs_warnings: (a: number) => [number, number];
   readonly edgeprojectionresultjs_hiddenPolylines: (a: number) => any;

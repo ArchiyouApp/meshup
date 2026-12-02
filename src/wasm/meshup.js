@@ -498,6 +498,14 @@ export class Curve3DJs {
         return Curve3DJs.__wrap(ret[0]);
     }
     /**
+     * Number of interior holes.
+     * @returns {number}
+     */
+    holeCount() {
+        const ret = wasm.curve3djs_holeCount(this.__wbg_ptr);
+        return ret >>> 0;
+    }
+    /**
      * Unit tangent at normalised arc-length parameter `t` in `[0, 1]`.
      * @param {number} t
      * @returns {Vector3Js}
@@ -539,6 +547,18 @@ export class Curve3DJs {
             throw takeFromExternrefTable0(ret[1]);
         }
         return Curve3DJs.__wrap(ret[0]);
+    }
+    /**
+     * The area the region encloses: the boundary's unsigned area minus that of every hole,
+     * never below zero. `area()` stays the boundary's own signed area.
+     * @returns {number}
+     */
+    regionArea() {
+        const ret = wasm.curve3djs_regionArea(this.__wbg_ptr);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return ret[0];
     }
     /**
      * Rotate the curve by `angle` radians about a world axis through the origin.
@@ -665,6 +685,14 @@ export class Curve3DJs {
     segmentCount() {
         const ret = wasm.curve3djs_segmentCount(this.__wbg_ptr);
         return ret >>> 0;
+    }
+    /**
+     * A copy of this curve without any holes — the bare boundary.
+     * @returns {Curve3DJs}
+     */
+    withoutHoles() {
+        const ret = wasm.curve3djs_withoutHoles(this.__wbg_ptr);
+        return Curve3DJs.__wrap(ret);
     }
     /**
      * Defining vertices (span endpoints) as 3D points.
@@ -1241,6 +1269,16 @@ export class Curve3DJs {
         return ret !== 0;
     }
     /**
+     * Copies of the interior holes (empty for a curve without any).
+     * @returns {Curve3DJs[]}
+     */
+    holes() {
+        const ret = wasm.curve3djs_holes(this.__wbg_ptr);
+        var v1 = getArrayJsValueFromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 4, 4);
+        return v1;
+    }
+    /**
      * Construct a circular arc through three 3D points (open).
      * @param {Point3Js} start
      * @param {Point3Js} mid
@@ -1336,6 +1374,24 @@ export class Curve3DJs {
         _assertClass(offset, Vector3Js);
         const ret = wasm.curve3djs_translate(this.__wbg_ptr, offset.__wbg_ptr);
         return Curve3DJs.__wrap(ret);
+    }
+    /**
+     * A copy of this curve with a copy of `hole` added to its holes.
+     *
+     * Returns a new curve rather than mutating: the TypeScript layer shares one kernel
+     * curve between wrappers (`update(otherCurve)`), and a hole added in place would
+     * appear on every wrapper holding it. A hole must be a closed curve; whether it lies
+     * inside the boundary is the caller's business, as it always was.
+     * @param {Curve3DJs} hole
+     * @returns {Curve3DJs}
+     */
+    withHole(hole) {
+        _assertClass(hole, Curve3DJs);
+        const ret = wasm.curve3djs_withHole(this.__wbg_ptr, hole.__wbg_ptr);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return Curve3DJs.__wrap(ret[0]);
     }
 }
 if (Symbol.dispose) Curve3DJs.prototype[Symbol.dispose] = Curve3DJs.prototype.free;
