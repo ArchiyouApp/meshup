@@ -93,10 +93,14 @@ impl<S: Clone + Send + Sync + Debug> BMesh<S> {
                 let mq_ref = mq;
                 let metadata = self.metadata.clone();
 
-                // Wrap compute_boolean in catch_unwind so that any panic inside
-                // boolmesh (e.g. wasm32 FP precision edge cases) is converted to
-                // an Err rather than aborting the whole wasm module.
-                // Requires panic="unwind" + wasm exception-handling on wasm32.
+                // A panic inside boolmesh (floating-point edge cases such as its
+                // "Boolean manifold error" asserts) becomes an Err here, and the caller
+                // falls back to the BSP boolean. That only holds where panics unwind:
+                // native builds and tests. The wasm kernel is built on stable Rust, where
+                // wasm32 always has panic = "abort": there catch_unwind catches nothing and
+                // a boolmesh panic traps the whole wasm instance. Catching it on wasm needs
+                // nightly with std rebuilt for unwinding (measured 2026-12-03: about 24%
+                // more code, and a newer wasm-bindgen than 0.2.106).
                 let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
                     compute_boolean(mp_ref, mq_ref, op)
                 }));

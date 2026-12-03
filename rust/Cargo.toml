@@ -17,16 +17,7 @@ categories = ["game-development", "graphics", "mathematics", "simulation", "wasm
 [lib]
 crate-type = ["cdylib", "rlib"]
 
-[profile.release]
-opt-level = 3
-lto = true
-debug = false
-debug-assertions = false
-overflow-checks = false
-
-[profile.embedded]
-inherits = "release"
-opt-level = "z"
+# No [profile] here: cargo only reads profiles from the workspace root, ../Cargo.toml.
 
 [dependencies]
 getrandom = { version = "0.3", features = ["wasm_js"], optional = true }

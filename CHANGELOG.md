@@ -61,6 +61,21 @@ versions may contain breaking changes.
 
 ### Changed
 
+- **The WASM kernel is 19% smaller: 8.65 MB, 3.34 MB gzipped (was 10.64 MB, 3.92 MB).**
+  The release profile in `rust/Cargo.toml` was never read: cargo only takes profiles from the
+  workspace root, so the kernel was built at plain `-O3`. The root `Cargo.toml` now has the
+  profile, with the exact curve kernel (hypercurve and its arithmetic, about 60% of the code)
+  optimised for size and the file-format crates (DXF, glTF, fonts, 3MF/AMF, SVG) for minimal
+  size. Mesh operations are as fast as before; curve booleans are about 8% and curve offsets
+  about 21% slower.
+
+- **The kernel is built without the `+exception-handling` target feature.** It never took
+  effect: stable Rust builds wasm32 with `panic = "abort"` whatever the target features say.
+  So the `catch_unwind` around boolmesh only works in native builds; in the wasm kernel a
+  boolmesh panic traps the whole instance instead of falling back to the BSP boolean. That
+  was already so, and is now documented where the boolean is made (`rust/src/bmesh/mod.rs`)
+  and in `buildscripts/build-wasm.ts`.
+
 - **`Mesh` is renamed to `Solid`**: what a script makes with it is a solid (a box, a
   cylinder, a loft), and how it is stored is meshup's business. `Mesh` stays as a deprecated
   alias of the same class: `Mesh.Box()`, `new Mesh()` and `instanceof Mesh` keep working. What

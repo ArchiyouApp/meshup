@@ -24,15 +24,19 @@ console.log(`**** 🦀 Building Rust to WASM ****
 `);
 
 // 1. Build Rust using wasm-pack (skip built-in wasm-opt; we run it manually below)
-// RUSTFLAGS: enable wasm exception-handling so panic="unwind" works on wasm32.
-// This allows std::panic::catch_unwind to catch boolmesh panics gracefully.
+// RUSTFLAGS is set empty, so a RUSTFLAGS in the shell cannot change the shipped binary.
+// No exception handling: stable Rust builds wasm32 with panic = "abort" whatever the
+// target features say, so `+exception-handling` never made catch_unwind work (it only
+// works on nightly with std rebuilt for unwinding). A panic in the kernel traps the wasm
+// instance; see rust/src/bmesh/mod.rs.
+// The release profile is in the workspace root Cargo.toml, not in rust/Cargo.toml.
 // --no-default-features: the `wasm` feature in rust/Cargo.toml lists exactly what the
 // bindings need. Building with the crate defaults on top pulled in `image-io`, whose
 // codec set (JPEG/PNG/TIFF/WebP/OpenEXR) no binding can reach — dead weight in a binary
 // every consumer downloads.
 execSync(`wasm-pack build --release --no-opt --target web --out-dir ${WASM_DIR} --no-default-features --features wasm`, {
     cwd: RUST_DIR, 
-    env: { ...process.env, RUSTFLAGS: "-C target-feature=+exception-handling" },
+    env: { ...process.env, RUSTFLAGS: '' },
     stdio: 'inherit' 
 });
 
@@ -49,10 +53,8 @@ execSync(`wasm-pack build --release --no-opt --target web --out-dir ${WASM_DIR} 
     fs.rmSync(path.join(WASM_DIR, f), { force: true })
 );
 
-// 1b. Run wasm-opt manually so we can pass --enable-exception-handling,
-//     which preserves the wasm Exception Handling proposal instructions that
-//     std::panic::catch_unwind relies on. Without this flag wasm-opt v117
-//     would lower them to unreachable traps.
+// 1b. Run wasm-opt ourselves (wasm-pack's own pass is turned off with --no-opt above), with
+//     the binary from wasm-pack's cache.
 const wasmOptBin = (() => {
     // Locate the wasm-opt binary installed by wasm-pack.
     const cache = path.join(process.env.HOME || '~', '.cache', '.wasm-pack');
@@ -65,10 +67,10 @@ const wasmOptBin = (() => {
 
 const wasmFilePath = path.join(WASM_DIR, WASM_FILE_NAME);
 if (wasmOptBin) {
-    execSync(`${wasmOptBin} -O3 --enable-exception-handling ${wasmFilePath} -o ${wasmFilePath}`, {
+    execSync(`${wasmOptBin} -O3 ${wasmFilePath} -o ${wasmFilePath}`, {
         stdio: 'inherit',
     });
-    console.log('[INFO]: Optimized wasm binary with exception-handling enabled');
+    console.log('[INFO]: Optimized wasm binary');
 } else {
     console.warn('[WARN]: wasm-opt not found; skipping wasm optimization');
 }

@@ -23,3 +23,61 @@ hyperreal = { path = "rust/hyperreal" }
 hypersolve = { path = "rust/hypersolve" }
 hyperlattice = { path = "rust/hyperlattice" }
 hyperlimit = { path = "rust/hyperlimit" }
+
+# The release profile of every build in this workspace, the shipped wasm included. Profiles
+# only count here at the workspace root: cargo ignores them in rust/Cargo.toml.
+#
+# Optimised for speed except where size is worth more. Measured 2026-12-03 against an all-O3
+# build (10.64 MB wasm, 3.92 MB gzip): 8.65 MB, 3.34 MB gzip; mesh booleans as fast, curve
+# booleans 8% and curve offsets 21% slower. A blanket `opt-level = "z"` would give 6.9 MB, at
+# 1.7x slower curve booleans and 2.6x slower mesh booleans.
+#
+# No LTO: with per-crate opt-levels it re-optimises everything at the root level, and at O3
+# it made the binary no smaller.
+[profile.release]
+opt-level = 3
+
+# The exact planar curve kernel and its arithmetic: about 60% of the code, and only curve
+# operations run it.
+[profile.release.package.hypercurve]
+opt-level = "s"
+[profile.release.package.hyperreal]
+opt-level = "s"
+[profile.release.package.hypersolve]
+opt-level = "s"
+[profile.release.package.hyperlimit]
+opt-level = "s"
+[profile.release.package.hyperlattice]
+opt-level = "s"
+[profile.release.package.num-bigint]
+opt-level = "s"
+
+# File formats, fonts and convex hulls: run once per import or export, never in a loop.
+[profile.release.package.dxf]
+opt-level = "z"
+[profile.release.package.encoding_rs]
+opt-level = "z"
+[profile.release.package.image]
+opt-level = "z"
+[profile.release.package.gltf]
+opt-level = "z"
+[profile.release.package.gltf-json]
+opt-level = "z"
+[profile.release.package.serde_json]
+opt-level = "z"
+[profile.release.package.roxmltree]
+opt-level = "z"
+[profile.release.package.zip]
+opt-level = "z"
+[profile.release.package.miniz_oxide]
+opt-level = "z"
+[profile.release.package.svg]
+opt-level = "z"
+[profile.release.package.svgtypes]
+opt-level = "z"
+[profile.release.package.ttf-parser]
+opt-level = "z"
+[profile.release.package.hershey]
+opt-level = "z"
+[profile.release.package.chull]
+opt-level = "z"
