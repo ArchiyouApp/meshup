@@ -635,8 +635,6 @@ export class Sketch
     sweep(path: Curve): Solid | null
     {
        if(!(path instanceof Curve)){ throw new Error('Sketch.sweep(): Invalid path. Please supply a Curve instance.'); }
-       const points = path.tessellate().map(p => p.toPoint3Js()); // make sure path is tessellated for sweep
-       if(points.length < 2){ throw new Error('Sketch.sweep(): Path must have at least 2 points.'); }
        const sketch = this._toSketchJs();
        if (!sketch)
        {
@@ -644,7 +642,7 @@ export class Sketch
            return null;
        }
        // SketchJs sweeps along +Z, rotate to align with sketch normal
-       const mesh = Solid.from(sketch.sweep(points));
+       const mesh = Solid.from(sketch.sweepOnCurve(path.inner()));
        // align mesh from sketch plan into world space
        return this._alignMeshToWorld(mesh);
     }

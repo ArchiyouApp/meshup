@@ -8,13 +8,14 @@
 
 use crate::float_types::Real;
 use crate::hcurve;
+use crate::spacecurve::{Seg, SpaceCurve};
 use crate::wasm::point_js::Point3Js;
 use crate::wasm::vector_js::Vector3Js;
 use hypercurve::{
     BooleanOp, Contour2, Curve2, CurveFamily2, CurveGeometry2,
     CurvePath2, CurveString2, LineSeg2, Point2, Segment2, Similarity2,
 };
-use nalgebra::{Point3, Vector3};
+use nalgebra::{Isometry3, Point3, Translation3, UnitQuaternion, Vector3};
 use wasm_bindgen::prelude::*;
 
 /// The tessellation profile for one call: the global one ([`hcurve::quality`], set from
@@ -381,12 +382,12 @@ pub struct Curve3DJs
 {
     frame: Frame,
     geom: Geom,
-    /// Original 3D vertices for a polyline built from points that are *not*
-    /// coplanar. The planar `frame`/`geom` pair projects such input onto a
-    /// best-fit plane (losing the out-of-plane excursion), so this retains the
-    /// true 3D polyline for metric queries (length). `None` for planar geometry
-    /// and any curve derived from a boolean/offset/transform.
-    world_pts: Option<Vec<Point3<Real>>>,
+    /// The curve itself when it does *not* lie in a plane: a helix, a polyline or a spline
+    /// through points in space. `frame`/`geom` then hold its tessellation projected on the
+    /// best-fit plane, which is what the plane-only operations (booleans, offset,
+    /// intersections) work on; everything else asks the space curve. `None` for a planar
+    /// curve.
+    space: Option<SpaceCurve>,
     /// Interior holes of a closed region curve. Each hole is a full curve in its own
     /// frame; they are owned here so that every rigid or similarity transform moves the
     /// whole region at once instead of the TypeScript layer re-applying it per hole.
@@ -424,7 +425,7 @@ impl Curve3DJs
     /// Build a closed curve from a frame and a local contour.
     fn from_closed(frame: Frame, ct: Contour2) -> Self
     {
-        Self { frame, geom: Geom::Closed(ct), world_pts: None, holes: Vec::new() }
+        Self { frame, geom: Geom::Closed(ct), space: None, holes: Vec::new() }
     }
 
     /// Build a closed curve from a boolean result, normalising it first.
@@ -449,13 +450,13 @@ impl Curve3DJs
     /// Build an open curve from a frame and a local curve string.
     fn from_open(frame: Frame, cs: CurveString2) -> Self
     {
-        Self { frame, geom: Geom::Open(cs), world_pts: None, holes: Vec::new() }
+        Self { frame, geom: Geom::Open(cs), space: None, holes: Vec::new() }
     }
 
     /// Build a curve from a frame and an exact mixed-family path (e.g. an ellipse).
     fn from_path(frame: Frame, path: CurvePath2, closed: bool) -> Self
     {
-        Self { frame, geom: Geom::Path(PathGeom::new(path, closed)), world_pts: None, holes: Vec::new() }
+        Self { frame, geom: Geom::Path(PathGeom::new(path, closed)), space: None, holes: Vec::new() }
     }
 
     /// The native line/arc segment list, when the geometry *is* line/arc.
@@ -738,7 +739,7 @@ impl Curve3DJs
         {
             Geom::Open(hcurve::open_polyline(&pts).map_err(err)?)
         };
-        Ok(Curve3DJs { frame: self.frame.clone(), geom, world_pts: None, holes: Vec::new() })
+        Ok(Curve3DJs { frame: self.frame.clone(), geom, space: None, holes: Vec::new() })
     }
 
     /// A clone of this curve with an exact path lowered to a fine line approximation.
@@ -766,18 +767,14 @@ impl Curve3DJs
                 }
             }
         };
-        Ok(Curve3DJs { frame: self.frame.clone(), geom, world_pts: None, holes: Vec::new() })
+        Ok(Curve3DJs { frame: self.frame.clone(), geom, space: None, holes: Vec::new() })
     }
 
-    /// 3D tessellation (local points lifted into world via the frame). A
-    /// non-coplanar polyline uses its retained true 3D vertices directly so
-    /// metric queries reflect the real path rather than its planar projection.
+    /// 3D tessellation (local points lifted into world via the frame). A curve in space
+    /// gives its own, not that of its planar projection.
     fn world_points(&self, q: &hcurve::TessQuality) -> Result<Vec<Point3<Real>>, String>
     {
-        if let Some(pts) = &self.world_pts
-        {
-            return Ok(pts.clone());
-        }
+        if let Some(space) = &self.space { return Ok(space.tessellate(q)); }
         Ok(self.local_points(q)?.iter().map(|xy| self.frame.to_world(*xy)).collect())
     }
 
@@ -797,17 +794,17 @@ impl Curve3DJs
     ///
     /// Native line/arc geometry has closed-form arc length, so a point is solved exactly and
     /// lies ON the curve. The tessellated walk (see [`arclen_lerp`]) interpolates BETWEEN two
-    /// samples, so its result is off-curve by up to a chord sagitta. `world_pts` (a
-    /// non-coplanar polyline) keeps the tessellated walk: its true 3D path is not the planar
-    /// geometry.
+    /// samples, so its result is off-curve by up to a chord sagitta. A curve in space has
+    /// none: its planar geometry is only a projection.
     fn arclen_native_segments(&self) -> Option<&[hypercurve::Segment2]>
     {
-        if self.world_pts.is_some() { None } else { self.native_segments() }
+        if self.space.is_some() { None } else { self.native_segments() }
     }
 
     /// World point at normalised arc-length fraction `t` in `[0, 1]`.
     fn point_at_arclen_frac(&self, t: f64) -> Result<Point3<Real>, JsValue>
     {
+        if let Some(space) = &self.space { return Ok(space.point_at(t as Real)); }
         if let Some(segs) = self.arclen_native_segments()
         {
             let local = hcurve::point_at_arclen(segs, t).map_err(err)?;
@@ -827,6 +824,7 @@ impl Curve3DJs
     /// of `ts`, not once per point.
     fn points_at_arclen_fracs(&self, ts: &[f64]) -> Result<Vec<Point3<Real>>, JsValue>
     {
+        if let Some(space) = &self.space { return Ok(space.points_at(ts)); }
         if let Some(segs) = self.arclen_native_segments()
         {
             return ts
@@ -843,6 +841,111 @@ impl Curve3DJs
             return Err(JsValue::from_str("Curve3DJs: empty curve"));
         }
         Ok(ts.iter().map(|&t| arclen_lerp(&pts, &cum, t)).collect())
+    }
+}
+
+/// The best-fit frame of the points, the points in it, and whether they all lie in it.
+fn fit(pts: &[Point3<Real>]) -> Result<(Frame, Vec<[f64; 2]>, bool), String>
+{
+    let frame = Frame::from_points(pts)?;
+    let local: Vec<[f64; 2]> = pts.iter().map(|p| frame.to_local(p)).collect();
+    let flat = pts.iter().zip(&local).all(|(p, xy)| (frame.to_world(*xy) - p).norm() <= 1e-6);
+    Ok((frame, local, flat))
+}
+
+/// Straight planar geometry through local points.
+fn polyline_geom(local: &[[f64; 2]], closed: bool) -> Result<Geom, String>
+{
+    if closed { hcurve::closed_contour(local).map(Geom::Closed) } else { hcurve::open_polyline(local).map(Geom::Open) }
+}
+
+fn js_point(p: &Point3<Real>) -> Point3Js
+{
+    Point3Js::new(p.x as f64, p.y as f64, p.z as f64)
+}
+
+/// The curve in space behind a `Curve3DJs`, and a planar curve as one.
+impl Curve3DJs
+{
+    /// A curve from a space curve. Its tessellation, projected on the best-fit plane, becomes
+    /// the planar geometry. A polyline that turns out flat is kept as a planar curve only.
+    fn from_space(space: SpaceCurve) -> Result<Curve3DJs, JsValue>
+    {
+        let pts = space.tessellate(&hcurve::quality());
+        let ring = &pts[..pts.len() - usize::from(space.closed())];
+        let (frame, local, flat) = fit(ring).map_err(err)?;
+        let geom = polyline_geom(&local, space.closed()).map_err(err)?;
+        let space = (!(flat && space.is_polyline())).then_some(space);
+        Ok(Curve3DJs { frame, geom, space, holes: Vec::new() })
+    }
+
+    fn spaced(space: Result<SpaceCurve, String>) -> Result<Curve3DJs, JsValue>
+    {
+        Self::from_space(space.map_err(err)?)
+    }
+
+    /// The space curve moved along with the frame.
+    fn moved(&self, shift: Vector3<Real>, turn: UnitQuaternion<Real>) -> Option<SpaceCurve>
+    {
+        self.space.as_ref().map(|s| s.transform(&Isometry3::from_parts(Translation3::from(shift), turn)))
+    }
+
+    /// One exact span of the planar geometry as a segment in space: a line or an arc as
+    /// itself, anything else as the chords of its tessellation.
+    fn span_segs(&self, span: &Curve2) -> Result<Vec<Seg>, String>
+    {
+        let world = |xy: [f64; 2]| self.frame.to_world(xy);
+        match span.geometry()
+        {
+            CurveGeometry2::Line(_) => Ok(vec![Seg::Line { a: world(seg_local(span.start())), b: world(seg_local(span.end())) }]),
+            CurveGeometry2::CircularArc(arc) if hcurve::arc_params(arc).is_some() =>
+            {
+                let p = hcurve::arc_params(arc).ok_or("arc without parameters")?;
+                let (c, x) = (world(p.center), (world(p.start) - world(p.center)) / p.radius as Real);
+                Ok(vec![Seg::Arc { c, x, y: self.frame.x.cross(&self.frame.y).cross(&x), r: p.radius as Real, sweep: p.sweep as Real }])
+            },
+            _ =>
+            {
+                let path = CurvePath2::try_new(vec![span.clone()]).map_err(|e| format!("{e:?}"))?;
+                let pts: Vec<Point3<Real>> = hcurve::tessellate_path(&path, &metric_quality())?.iter().map(|xy| world(*xy)).collect();
+                Ok(pts.windows(2).map(|w| Seg::Line { a: w[0], b: w[1] }).collect())
+            },
+        }
+    }
+
+    /// This curve as a space curve, whether it lies in a plane or not.
+    pub(crate) fn to_space(&self) -> Result<SpaceCurve, String>
+    {
+        if let Some(space) = &self.space { return Ok(space.clone()); }
+        let segs = self.exact_spans()?.iter().map(|span| self.span_segs(span)).collect::<Result<Vec<_>, _>>()?;
+        SpaceCurve::from_segs(segs.concat(), self.closed())
+    }
+
+    /// One segment of a space curve as a curve of its own: a line or an arc as an exact planar
+    /// curve, a helix or a cubic as a space curve.
+    fn seg_curve(seg: &Seg) -> Result<Curve3DJs, JsValue>
+    {
+        match seg
+        {
+            Seg::Line { a, b } => Curve3DJs::make_polyline(vec![js_point(a), js_point(b)], false),
+            Seg::Arc { .. } => Curve3DJs::make_arc(&js_point(&seg.start()), &js_point(&seg.point(0.5)), &js_point(&seg.end())),
+            other => Self::spaced(SpaceCurve::from_segs(vec![other.clone()], false)),
+        }
+    }
+
+    /// What a writer needs for one segment of a space curve: a cubic as itself, a line or an
+    /// arc as its planar curve gives it, a helix as the chords of its tessellation.
+    fn seg_params(seg: &Seg) -> Result<Vec<SpanParamsJs>, JsValue>
+    {
+        let a = |p: &Point3<Real>| [p.x as f64, p.y as f64, p.z as f64];
+        if let Seg::Cubic { p } = seg
+        {
+            return Ok(vec![SpanParamsJs::Cubic { start: a(&p[0]), control1: a(&p[1]), control2: a(&p[2]), end: a(&p[3]) }]);
+        }
+        let curve = Self::seg_curve(seg)?;
+        let pts = curve.world_points(&hcurve::quality()).map_err(err)?;
+        if curve.space.is_some() { return Ok(pts.windows(2).map(|w| SpanParamsJs::Line { start: a(&w[0]), end: a(&w[1]) }).collect()); }
+        Ok(curve.exact_spans().map_err(err)?.iter().map(|span| curve.span_params_of(span)).collect())
     }
 }
 
@@ -1021,24 +1124,10 @@ impl Curve3DJs
     pub fn make_polyline(points: Vec<Point3Js>, closed: bool) -> Result<Curve3DJs, JsValue>
     {
         let pts3: Vec<Point3<Real>> = points.iter().map(|p| p.inner).collect();
-        let frame = Frame::from_points(&pts3).map_err(err)?;
-        let local: Vec<[f64; 2]> = pts3.iter().map(|p| frame.to_local(p)).collect();
-        let geom = if closed
-        {
-            Geom::Closed(hcurve::closed_contour(&local).map_err(err)?)
-        }
-        else
-        {
-            Geom::Open(hcurve::open_polyline(&local).map_err(err)?)
-        };
-        // Retain the true 3D vertices when the input is not coplanar, so length()
-        // reflects the real path rather than its planar projection.
-        let max_dev = pts3
-            .iter()
-            .map(|p| (frame.to_world(frame.to_local(p)) - p).norm())
-            .fold(0.0f64, |m, d| m.max(d));
-        let world_pts = if max_dev > 1e-6 { Some(pts3) } else { None };
-        Ok(Curve3DJs { frame, geom, world_pts, holes: Vec::new() })
+        let (frame, local, flat) = fit(&pts3).map_err(err)?;
+        // Points that do not share a plane make a curve in space.
+        if !flat { return Self::spaced(SpaceCurve::polyline(&pts3, closed)); }
+        Ok(Curve3DJs { frame, geom: polyline_geom(&local, closed).map_err(err)?, space: None, holes: Vec::new() })
     }
 
     /// Construct a smooth NURBS curve of `degree` (>= 2) interpolating the given 3D points.
@@ -1052,8 +1141,9 @@ impl Curve3DJs
     pub fn make_interpolated(points: Vec<Point3Js>, degree: usize) -> Result<Curve3DJs, JsValue>
     {
         let pts3: Vec<Point3<Real>> = points.iter().map(|p| p.inner).collect();
-        let frame = Frame::from_points(&pts3).map_err(err)?;
-        let local: Vec<[f64; 2]> = pts3.iter().map(|p| frame.to_local(p)).collect();
+        let (frame, local, flat) = fit(&pts3).map_err(err)?;
+        // Through points that do not share a plane: a cubic spline in space, whatever `degree`.
+        if !flat { return Self::spaced(SpaceCurve::interpolate(&pts3, false)); }
         let nurbs = hcurve::nurbs_interpolate(&local, degree).map_err(err)?;
         let curve = Curve2::try_nurbs(
             nurbs.degree(),
@@ -1067,6 +1157,24 @@ impl Curve3DJs
         let path = CurvePath2::try_new(vec![curve])
             .map_err(|e| err(format!("makeInterpolated: {e:?}")))?;
         Ok(Curve3DJs::from_path(frame, path, false))
+    }
+
+    /// A helix about `direction` through `pivot`, with the geometry of brep's helix (see
+    /// [`SpaceCurve::helix`]): `angle` and `cone_semi_angle` in degrees.
+    #[wasm_bindgen(js_name = makeHelix)]
+    pub fn make_helix(radius: f64, height: f64, angle: f64, pivot: &Point3Js, direction: &Vector3Js,
+                      lefthand: bool, cone_semi_angle: Option<f64>) -> Result<Curve3DJs, JsValue>
+    {
+        Self::spaced(SpaceCurve::helix(radius as Real, height as Real, angle as Real, pivot.inner, direction.inner,
+                                       lefthand, cone_semi_angle.map(|a| a as Real)))
+    }
+
+    /// A smooth curve through this curve's vertices (see [`SpaceCurve::smooth`]).
+    #[wasm_bindgen(js_name = smooth)]
+    pub fn smooth(&self) -> Result<Curve3DJs, JsValue>
+    {
+        let space = self.to_space().map_err(err)?;
+        Self::spaced(SpaceCurve::smooth(&space.vertices(), space.closed()))
     }
 
     /// Construct a circle of `radius` centred at `center`, in the plane whose
@@ -1134,20 +1242,14 @@ impl Curve3DJs
     #[wasm_bindgen(js_name = tessellate)]
     pub fn tessellate(&self, tol: Option<f64>) -> Result<Vec<Point3Js>, JsValue>
     {
-        // A non-coplanar polyline gives its true 3D vertices, not their planar projection.
-        let world = self.world_points(&tess_quality(tol)).map_err(err)?;
-        Ok(world.iter().map(|w| Point3Js::new(w.x as f64, w.y as f64, w.z as f64)).collect())
+        Ok(self.world_points(&tess_quality(tol)).map_err(err)?.iter().map(js_point).collect())
     }
 
     /// Approximate length / perimeter.
     #[wasm_bindgen(js_name = length)]
     pub fn length(&self, tol: Option<f64>) -> Result<f64, JsValue>
     {
-        // A non-coplanar polyline measures its true 3D path, not the projection.
-        if let Some(pts) = &self.world_pts
-        {
-            return Ok(pts.windows(2).map(|w| (w[1] - w[0]).norm()).sum());
-        }
+        if let Some(space) = &self.space { return Ok(space.length() as f64); }
         // Length is a metric query: it follows METRIC_CHORD, not the display profile.
         let q = metric_quality_or(tol);
         match &self.geom
@@ -1201,7 +1303,7 @@ impl Curve3DJs
         Curve3DJs {
             frame: self.frame.clone(),
             geom: self.geom.clone(),
-            world_pts: self.world_pts.clone(),
+            space: self.space.clone(),
             holes: Vec::new(),
         }
     }
@@ -1254,9 +1356,9 @@ impl Curve3DJs
     {
         let mut frame = self.frame.clone();
         frame.origin += offset.inner;
-        let world_pts = self.world_pts.as_ref().map(|ps| ps.iter().map(|p| p + offset.inner).collect());
+        let space = self.moved(offset.inner, UnitQuaternion::identity());
         let holes = self.holes.iter().map(|h| h.translate(offset)).collect();
-        Curve3DJs { frame, geom: self.geom.clone(), world_pts, holes }
+        Curve3DJs { frame, geom: self.geom.clone(), space, holes }
     }
 
     /// One-sided offset by `distance`, returning a new curve in the same frame.
@@ -1383,27 +1485,14 @@ impl Curve3DJs
     /// direction `(x·e, y·e)` — see [`hcurve::support_extent`]. A degenerate direction
     /// (world axis perpendicular to the plane) contributes only the origin term.
     ///
-    /// A non-coplanar polyline keeps its retained true 3D vertices, so it is measured
-    /// directly from those.
+    /// A curve in space is measured over its own tessellation.
     #[wasm_bindgen(js_name = bbox)]
     pub fn bbox(&self, tol: Option<f64>) -> Result<Vec<f64>, JsValue>
     {
-        if let Some(pts) = &self.world_pts
+        if let Some(space) = &self.space
         {
-            if pts.is_empty()
-            {
-                return Err(JsValue::from_str("Curve3DJs::bbox(): empty curve"));
-            }
-            let (mut mn, mut mx) = ([f64::MAX; 3], [f64::MIN; 3]);
-            for p in pts
-            {
-                for (i, c) in [p.x as f64, p.y as f64, p.z as f64].iter().enumerate()
-                {
-                    mn[i] = mn[i].min(*c);
-                    mx[i] = mx[i].max(*c);
-                }
-            }
-            return Ok(vec![mn[0], mn[1], mn[2], mx[0], mx[1], mx[2]]);
+            let (lo, hi) = space.bbox(&tess_quality(tol));
+            return Ok(vec![lo.x as f64, lo.y as f64, lo.z as f64, hi.x as f64, hi.y as f64, hi.z as f64]);
         }
 
         if let Some(exact) = self.bbox_exact()
@@ -1495,6 +1584,7 @@ impl Curve3DJs
     #[wasm_bindgen(js_name = reverse)]
     pub fn reverse(&self) -> Result<Curve3DJs, JsValue>
     {
+        if let Some(space) = &self.space { return Ok(Self::from_space(space.reverse())?.with_holes_of(self)); }
         // Exact reversal for a mixed-family path.
         if let Geom::Path(pg) = &self.geom
         {
@@ -1522,7 +1612,7 @@ impl Curve3DJs
             ),
             Geom::Path(_) => unreachable!("Path handled above"),
         };
-        Ok(Curve3DJs { frame: self.frame.clone(), geom, world_pts: None, holes: self.cloned_holes() })
+        Ok(Curve3DJs { frame: self.frame.clone(), geom, space: None, holes: self.cloned_holes() })
     }
 
     /// Point at normalised arc-length parameter `t` in `[0, 1]`.
@@ -1551,7 +1641,11 @@ impl Curve3DJs
     pub fn tangent_at(&self, t: f64) -> Result<Vector3Js, JsValue>
     {
         let [from, to] = tangent_span(t);
-        let u = unit_chord(self.point_at_arclen_frac(from)?, self.point_at_arclen_frac(to)?);
+        let u = match &self.space
+        {
+            Some(space) => space.tangent_at(t as Real),
+            None => unit_chord(self.point_at_arclen_frac(from)?, self.point_at_arclen_frac(to)?),
+        };
         Ok(Vector3Js::new(u.x as f64, u.y as f64, u.z as f64))
     }
 
@@ -1560,6 +1654,7 @@ impl Curve3DJs
     #[wasm_bindgen(js_name = tangentsAt)]
     pub fn tangents_at(&self, ts: Vec<f64>) -> Result<Vec<Vector3Js>, JsValue>
     {
+        if let Some(space) = &self.space { return Ok(space.tangents_at(&ts).iter().map(|u| Vector3Js::new(u.x, u.y, u.z)).collect()); }
         let spans: Vec<f64> = ts.iter().flat_map(|&t| tangent_span(t)).collect();
         Ok(self
             .points_at_arclen_fracs(&spans)?
@@ -1573,6 +1668,7 @@ impl Curve3DJs
     #[wasm_bindgen(js_name = paramAtLength)]
     pub fn param_at_length(&self, len: f64) -> Result<f64, JsValue>
     {
+        if let Some(space) = &self.space { return Ok(space.param_at_length(len as Real) as f64); }
         let (_, cum) = self.arc_length_table(&metric_quality()).map_err(err)?;
         let total = cum.last().copied().unwrap_or(0.0);
         if total <= 0.0
@@ -1593,6 +1689,7 @@ impl Curve3DJs
     #[wasm_bindgen(js_name = trim)]
     pub fn trim(&self, t0: f64, t1: f64) -> Result<Curve3DJs, JsValue>
     {
+        if let Some(space) = &self.space { return Self::spaced(space.trim(t0 as Real, t1 as Real)); }
         let Some(native) = self.native_segments()
         else
         {
@@ -1612,14 +1709,12 @@ impl Curve3DJs
         // foot on a line, a radial projection on an arc — rather than projecting onto
         // tessellation chords. hypercurve has no point-inversion API, so a Geom::Path still
         // falls back to the sampled walk below.
-        if self.world_pts.is_none()
+        if let Some(space) = &self.space { return Ok(space.param_closest_to_point(&p.inner) as f64); }
+        if let Some(segs) = self.native_segments()
         {
-            if let Some(segs) = self.native_segments()
-            {
-                let local = self.frame.to_local(&p.inner);
-                let q = hcurve::point(local[0], local[1]).map_err(err)?;
-                return hcurve::param_closest_to_point(segs, &q).map_err(err);
-            }
+            let local = self.frame.to_local(&p.inner);
+            let q = hcurve::point(local[0], local[1]).map_err(err)?;
+            return hcurve::param_closest_to_point(segs, &q).map_err(err);
         }
         let (pts, cum) = self.arc_length_table(&metric_quality()).map_err(err)?;
         let total = cum.last().copied().unwrap_or(0.0);
@@ -1656,6 +1751,7 @@ impl Curve3DJs
     #[wasm_bindgen(js_name = controlPoints)]
     pub fn control_points(&self) -> Vec<Point3Js>
     {
+        if let Some(space) = &self.space { return space.control_points(&hcurve::quality()).iter().map(js_point).collect(); }
         let lift = |p: &hypercurve::Point2| {
             let w = self.frame.to_world(seg_local(p));
             Point3Js::new(w.x as f64, w.y as f64, w.z as f64)
@@ -1688,6 +1784,7 @@ impl Curve3DJs
     #[wasm_bindgen(js_name = subtype)]
     pub fn subtype(&self) -> String
     {
+        if let Some(space) = &self.space { return space.subtype().to_string(); }
         // An exact path is classified by what its spans actually are. This used to return
         // "Ellipse" for *any* Geom::Path, which mislabelled an interpolated NURBS.
         if let Geom::Path(pg) = &self.geom
@@ -1749,6 +1846,7 @@ impl Curve3DJs
     #[wasm_bindgen(js_name = spans)]
     pub fn spans(&self) -> Result<Vec<Curve3DJs>, JsValue>
     {
+        if let Some(space) = &self.space { return space.segs().iter().map(Self::seg_curve).collect(); }
         self.exact_spans()
             .map_err(err)?
             .into_iter()
@@ -1764,6 +1862,7 @@ impl Curve3DJs
     #[wasm_bindgen(js_name = segmentCount)]
     pub fn segment_count(&self) -> usize
     {
+        if let Some(space) = &self.space { return space.segs().len(); }
         match &self.geom
         {
             Geom::Open(cs) => cs.segments().len(),
@@ -1794,8 +1893,11 @@ impl Curve3DJs
     #[wasm_bindgen(js_name = spanParams)]
     pub fn span_params(&self) -> Result<JsValue, JsValue>
     {
-        let spans = self.exact_spans().map_err(err)?;
-        let out: Vec<SpanParamsJs> = spans.iter().map(|c| self.span_params_of(c)).collect();
+        let out: Vec<SpanParamsJs> = match &self.space
+        {
+            Some(space) => space.segs().iter().map(Self::seg_params).collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect(),
+            None => self.exact_spans().map_err(err)?.iter().map(|c| self.span_params_of(c)).collect(),
+        };
         serde_wasm_bindgen::to_value(&out)
             .map_err(|e| JsValue::from_str(&format!("Curve3DJs::spanParams(): {e}")))
     }
@@ -1807,6 +1909,7 @@ impl Curve3DJs
     #[wasm_bindgen(js_name = degree)]
     pub fn degree(&self) -> usize
     {
+        if let Some(space) = &self.space { return space.degree(); }
         match &self.geom
         {
             Geom::Open(_) | Geom::Closed(_) => self
@@ -1878,6 +1981,7 @@ impl Curve3DJs
     pub fn fillet(&self, radius: f64, at: Option<Vec<usize>>) -> Result<Curve3DJs, JsValue>
     {
         let only = at.as_deref();
+        if let Some(space) = &self.space { return Self::spaced(space.fillet(radius as Real, only)); }
         match &self.geom
         {
             Geom::Closed(ct) =>
@@ -1906,6 +2010,7 @@ impl Curve3DJs
     pub fn chamfer(&self, setback: f64, at: Option<Vec<usize>>) -> Result<Curve3DJs, JsValue>
     {
         let only = at.as_deref();
+        if let Some(space) = &self.space { return Self::spaced(space.chamfer(setback as Real, only)); }
         match &self.geom
         {
             Geom::Closed(ct) =>
@@ -1934,8 +2039,8 @@ impl Curve3DJs
     /// is why `Sketch().lineTo().arcTo().close()` lost its arcs: every `Sketch.end()`
     /// funnels through that join.
     ///
-    /// `others` are mapped into this curve's plane by an exact similarity; a non-coplanar
-    /// operand is an error.
+    /// `others` are mapped into this curve's plane by an exact similarity. With an operand
+    /// out of that plane the result is a curve in space.
     /// NOTE: takes `other` by REFERENCE, one curve at a time, and callers fold.
     ///
     /// It originally took `Vec<Curve3DJs>`, which looks natural but is a trap: wasm-bindgen
@@ -1946,12 +2051,14 @@ impl Curve3DJs
     #[wasm_bindgen(js_name = concat)]
     pub fn concat(&self, other: &Curve3DJs) -> Result<Curve3DJs, JsValue>
     {
-        let mut spans = self.exact_spans().map_err(err)?;
+        // Out of one plane the two are joined as curves in space.
+        let Some(others) = other.spans_in_frame(&self.frame).filter(|_| self.space.is_none() && other.space.is_none())
+        else
         {
-            spans.extend(other.spans_in_frame(&self.frame).ok_or_else(|| {
-                JsValue::from_str("Curve3DJs::concat(): operand is not coplanar with this curve")
-            })?);
-        }
+            return Self::spaced(self.to_space().and_then(|a| a.join(&other.to_space()?)));
+        };
+        let mut spans = self.exact_spans().map_err(err)?;
+        spans.extend(others);
         let path = hcurve::join_curves(spans).map_err(err)?;
         // Decide closure BEFORE normalizing: normalizing to a CurveString2/Contour2 fixes
         // the open/closed choice, so the test has to happen on the path itself.
@@ -1968,6 +2075,7 @@ impl Curve3DJs
         {
             return Ok(self.clone_js());
         }
+        if let Some(space) = &self.space { return Self::spaced(space.close()); }
         let path = hcurve::path_from_segments(self.native_segments().unwrap_or_default())
             .or_else(|_| Err("Curve3DJs::closePath(): empty curve".to_string()))
             .or_else(|_: String| self.exact_spans().and_then(hcurve::join_curves))
@@ -2275,6 +2383,7 @@ impl Curve3DJs
             "both" => (true, true),
             other => return Err(err(format!("Curve3DJs::extend(): unknown side '{other}'"))),
         };
+        if let Some(space) = &self.space { return Self::spaced(space.extend_sides(length as Real, at_start, at_end)); }
 
         let mut spans = self.exact_spans().map_err(err)?;
         // Only the TIP goes through world coordinates. The extension's other end is the exact
@@ -2401,10 +2510,7 @@ impl Curve3DJs
         Ok(Curve3DJs {
             frame,
             geom: self.geom.clone(),
-            world_pts: self
-                .world_pts
-                .as_ref()
-                .map(|ps| ps.iter().map(|p| reflect_pt(*p)).collect()),
+            space: self.space.as_ref().map(|s| s.mirror(&n, &origin.inner)),
             holes,
         })
     }
@@ -2416,7 +2522,7 @@ impl Curve3DJs
         Curve3DJs {
             frame: self.frame.clone(),
             geom: self.geom.clone(),
-            world_pts: self.world_pts.clone(),
+            space: self.space.clone(),
             holes: self.cloned_holes(),
         }
     }
@@ -2473,6 +2579,7 @@ impl Curve3DJs
     #[wasm_bindgen(js_name = hasArcs)]
     pub fn has_arcs(&self) -> bool
     {
+        if let Some(space) = &self.space { return space.segs().iter().any(|s| matches!(s, Seg::Arc { .. })); }
         match &self.geom
         {
             Geom::Open(_) | Geom::Closed(_) => self
@@ -2516,11 +2623,11 @@ impl Curve3DJs
         Ok(out.into())
     }
 
-    /// A `Curve3DJs` is planar by construction.
+    /// Whether the curve lies in a plane. A curve in space does not.
     #[wasm_bindgen(js_name = isPlanar)]
     pub fn is_planar(&self) -> bool
     {
-        true
+        self.space.is_none()
     }
 
     /// The curve's plane as three vectors `[normal, localX, localY]`.
@@ -2557,11 +2664,9 @@ impl Curve3DJs
         };
         let mut frame = self.frame.clone();
         frame.origin = Point3::new(frame.origin.x * s as Real, frame.origin.y * s as Real, frame.origin.z * s as Real);
-        let world_pts = self.world_pts.as_ref().map(|ps| {
-            ps.iter().map(|p| Point3::new(p.x * s as Real, p.y * s as Real, p.z * s as Real)).collect()
-        });
+        let space = self.space.as_ref().map(|c| c.scale(s as Real));
         let holes = self.holes.iter().map(|h| h.scale(s)).collect::<Result<Vec<_>, _>>()?;
-        Ok(Curve3DJs { frame, geom, world_pts, holes })
+        Ok(Curve3DJs { frame, geom, space, holes })
     }
 
     /// Rotate the curve by a unit quaternion `(w, x, y, z)` about the origin.
@@ -2576,9 +2681,9 @@ impl Curve3DJs
         frame.x = q * frame.x;
         frame.y = q * frame.y;
         frame.n = q * frame.n;
-        let world_pts = self.world_pts.as_ref().map(|ps| ps.iter().map(|p| q * p).collect());
+        let space = self.moved(Vector3::zeros(), q);
         let holes = self.holes.iter().map(|h| h.rotate_quaternion(w, x, y, z)).collect();
-        Curve3DJs { frame, geom: self.geom.clone(), world_pts, holes }
+        Curve3DJs { frame, geom: self.geom.clone(), space, holes }
     }
 
     /// Rotate the curve by `angle` radians about a world axis through the origin.
@@ -2600,13 +2705,13 @@ impl Curve3DJs
         frame.x = rot * frame.x;
         frame.y = rot * frame.y;
         frame.n = rot * frame.n;
-        let world_pts = self.world_pts.as_ref().map(|ps| ps.iter().map(|p| rot * p).collect());
+        let space = self.moved(Vector3::zeros(), UnitQuaternion::from_rotation_matrix(&rot));
         let holes = self
             .holes
             .iter()
             .map(|h| h.rotate_axis(angle, ax, ay, az))
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Curve3DJs { frame, geom: self.geom.clone(), world_pts, holes })
+        Ok(Curve3DJs { frame, geom: self.geom.clone(), space, holes })
     }
 
     /// Boolean against another closed curve (`union`/`intersection`/`difference`/

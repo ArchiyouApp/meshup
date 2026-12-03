@@ -506,6 +506,27 @@ export class Curve3DJs {
         return ret >>> 0;
     }
     /**
+     * A helix about `direction` through `pivot`, with the geometry of brep's helix (see
+     * [`SpaceCurve::helix`]): `angle` and `cone_semi_angle` in degrees.
+     * @param {number} radius
+     * @param {number} height
+     * @param {number} angle
+     * @param {Point3Js} pivot
+     * @param {Vector3Js} direction
+     * @param {boolean} lefthand
+     * @param {number | null} [cone_semi_angle]
+     * @returns {Curve3DJs}
+     */
+    static makeHelix(radius, height, angle, pivot, direction, lefthand, cone_semi_angle) {
+        _assertClass(pivot, Point3Js);
+        _assertClass(direction, Vector3Js);
+        const ret = wasm.curve3djs_makeHelix(radius, height, angle, pivot.__wbg_ptr, direction.__wbg_ptr, lefthand, !isLikeNone(cone_semi_angle), isLikeNone(cone_semi_angle) ? 0 : cone_semi_angle);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return Curve3DJs.__wrap(ret[0]);
+    }
+    /**
      * Unit tangent at normalised arc-length parameter `t` in `[0, 1]`.
      * @param {number} t
      * @returns {Vector3Js}
@@ -938,8 +959,7 @@ export class Curve3DJs {
      * direction `(x·e, y·e)` — see [`hcurve::support_extent`]. A degenerate direction
      * (world axis perpendicular to the plane) contributes only the origin term.
      *
-     * A non-coplanar polyline keeps its retained true 3D vertices, so it is measured
-     * directly from those.
+     * A curve in space is measured over its own tessellation.
      * @param {number | null} [tol]
      * @returns {Float64Array}
      */
@@ -1030,8 +1050,8 @@ export class Curve3DJs {
      * is why `Sketch().lineTo().arcTo().close()` lost its arcs: every `Sketch.end()`
      * funnels through that join.
      *
-     * `others` are mapped into this curve's plane by an exact similarity; a non-coplanar
-     * operand is an error.
+     * `others` are mapped into this curve's plane by an exact similarity. With an operand
+     * out of that plane the result is a curve in space.
      * NOTE: takes `other` by REFERENCE, one curve at a time, and callers fold.
      *
      * It originally took `Vec<Curve3DJs>`, which looks natural but is a trap: wasm-bindgen
@@ -1161,6 +1181,17 @@ export class Curve3DJs {
         var ptr0 = isLikeNone(corner) ? 0 : passStringToWasm0(corner, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         var len0 = WASM_VECTOR_LEN;
         const ret = wasm.curve3djs_offset(this.__wbg_ptr, distance, !isLikeNone(tol), isLikeNone(tol) ? 0 : tol, ptr0, len0);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return Curve3DJs.__wrap(ret[0]);
+    }
+    /**
+     * A smooth curve through this curve's vertices (see [`SpaceCurve::smooth`]).
+     * @returns {Curve3DJs}
+     */
+    smooth() {
+        const ret = wasm.curve3djs_smooth(this.__wbg_ptr);
         if (ret[2]) {
             throw takeFromExternrefTable0(ret[1]);
         }
@@ -1325,7 +1356,7 @@ export class Curve3DJs {
         return v1;
     }
     /**
-     * A `Curve3DJs` is planar by construction.
+     * Whether the curve lies in a plane. A curve in space does not.
      * @returns {boolean}
      */
     isPlanar() {
@@ -3717,6 +3748,19 @@ export class SketchJs {
         return SketchJs.__wrap(ret);
     }
     /**
+     * The sketch swept along a curve, on the curve's own frames.
+     * @param {Curve3DJs} path
+     * @returns {MeshJs}
+     */
+    sweepOnCurve(path) {
+        _assertClass(path, Curve3DJs);
+        const ret = wasm.sketchjs_sweepOnCurve(this.__wbg_ptr, path.__wbg_ptr);
+        if (ret[2]) {
+            throw takeFromExternrefTable0(ret[1]);
+        }
+        return MeshJs.__wrap(ret[0]);
+    }
+    /**
      * @returns {string}
      */
     toMultiPolygon() {
@@ -4682,6 +4726,28 @@ export function sweepProfile(rings, closed_profile, path, up, solid, auto_rotate
     const ptr0 = passArrayF64ToWasm0(up, wasm.__wbindgen_malloc);
     const len0 = WASM_VECTOR_LEN;
     const ret = wasm.sweepProfile(rings, closed_profile, path, ptr0, len0, solid, auto_rotate);
+    if (ret[2]) {
+        throw takeFromExternrefTable0(ret[1]);
+    }
+    return MeshJs.__wrap(ret[0]);
+}
+
+/**
+ * [`sweep_profile`] along a curve, on the curve's own frames (see
+ * `sketch::sweep::sweep_profile_on_curve`).
+ * @param {any} rings
+ * @param {boolean} closed_profile
+ * @param {Curve3DJs} path
+ * @param {Float64Array} up
+ * @param {boolean} solid
+ * @param {boolean} auto_rotate
+ * @returns {MeshJs}
+ */
+export function sweepProfileOnCurve(rings, closed_profile, path, up, solid, auto_rotate) {
+    _assertClass(path, Curve3DJs);
+    const ptr0 = passArrayF64ToWasm0(up, wasm.__wbindgen_malloc);
+    const len0 = WASM_VECTOR_LEN;
+    const ret = wasm.sweepProfileOnCurve(rings, closed_profile, path.__wbg_ptr, ptr0, len0, solid, auto_rotate);
     if (ret[2]) {
         throw takeFromExternrefTable0(ret[1]);
     }

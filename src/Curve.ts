@@ -415,7 +415,8 @@ export class Curve extends Shape
      *  along OCC's X direction for that axis (+X for +Z), turns `angle` degrees (right hand,
      *  or left with `lefthand`) and rises `height`. With `coneSemiAngle` (degrees) it runs on a
      *  cone: per turn the radius grows by `pitch·sin α` and the height by `pitch·cos α`, so it
-     *  ends `height·cos α` high, as on brep. A 3D polyline with the quality profile's
+     *  ends `height·cos α` high, as on brep. An exact helix: its length, points and
+     *  tangents are those of the curve; drawn and swept with the quality profile's
      *  `curveSegmentsPerTurn` points a turn (at least 8). */
     static Helix(radius: number = 50, height: number = 100, angle: number = 360, pivot: PointLike = [0,0,0],
                  direction: PointLike = [0,0,1], lefthand: boolean = false, coneSemiAngle?: number): Curve
@@ -424,10 +425,8 @@ export class Curve extends Shape
         {
             throw new Error('Curve.Helix(): Invalid input. Please supply numbers for radius, height and angle, and PointLikes for pivot and direction.');
         }
-        const flat = getCsgrs().helixPoints(radius, height, angle,
-                        Float64Array.from(Point.from(pivot).toArray()), Float64Array.from(Vector.from(direction).toArray()),
-                        lefthand, coneSemiAngle ?? null, getQuality().curveSegmentsPerTurn);
-        return Curve.Polyline(Array.from({ length: flat.length / 3 }, (_, i) => [flat[3*i], flat[3*i+1], flat[3*i+2]] as PointLike));
+        return Curve.fromCsgrs(getCsgrs().Curve3DJs.makeHelix(radius, height, angle,
+                        Point.from(pivot).toPoint3Js(), Point.from(direction).toVector3Js(), lefthand, coneSemiAngle ?? null));
     }
 
     /** Build a full ellipse (closed) with semi-axes `radiusX` (major direction)
@@ -2400,6 +2399,16 @@ export class Curve extends Shape
         catch (e) { console.warn('Curve.fillet():', e); return this; }
     }
 
+    /** A smooth curve through this curve's vertices: its corners become bends, in space as
+     *  well as in a plane. The new curve passes through every vertex and only looks at each
+     *  vertex's neighbours, so a straight run between two corners gets a slight curve too.
+     *  Use {@link fillet} to round corners and keep the straight parts straight. */
+    smooth(): this
+    {
+        try { return this.update(Curve.fromCsgrs(this.inner().smooth())); }
+        catch (e) { console.warn('Curve.smooth():', e); return this; }
+    }
+
     /** Chamfer (bevel) the sharp corners of a Curve, cutting back `setback` along
      *  each edge. Works on both closed and open curves (interior corners only).
      *
@@ -4366,7 +4375,7 @@ export class Curve extends Shape
      *  @param alignToPath Align a copy of the profile to the path's start first, e.g. 'center'.
      *  @param up          A fixed direction every frame is built from. Give the axis of a helix
      *                     path to keep a thread profile in its axial plane; left out, the frame
-     *                     follows the path by parallel transport.
+     *                     follows the path turning as little as possible.
      *  @returns A new Solid, or null on invalid input. */
     @sceneReplace
     sweep(path: Curve, solid: boolean = true, autoRotate: boolean = true, alignToPath?: string|PointLike, up?: PointLike): Solid | null
@@ -4378,8 +4387,8 @@ export class Curve extends Shape
         if (!this._curve) { return null; }
         const profile = alignToPath ? this.copy().align(path.start(), alignToPath) : this;
         const points = (c: Curve) => c.tessellate().map(p => p.toArray());
-        const mesh = getCsgrs().sweepProfile([points(profile), ...profile.holes().map(points)], profile.isClosed(),
-                        points(path), Float64Array.from(up ? Vector.from(up).toArray() : []), solid, autoRotate);
+        const mesh = getCsgrs().sweepProfileOnCurve([points(profile), ...profile.holes().map(points)], profile.isClosed(),
+                        path.inner(), Float64Array.from(up ? Vector.from(up).toArray() : []), solid, autoRotate);
         return Solid.from(mesh);
     }
 
@@ -5061,6 +5070,12 @@ export class Curve extends Shape
             : {};
 
         const cps = this.controlPoints();
+
+        // A curved curve out of one plane has no data form of its own yet: its tessellation.
+        if (!this.inner().isPlanar() && this.subtype() === 'Spline')
+        {
+            return { type: 'Polyline', points: this.tessellate().map(P), closed: this.isClosed(), ...holes };
+        }
 
         switch (this.subtype())
         {

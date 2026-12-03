@@ -16,6 +16,7 @@ import {
   PolygonJs, 
   helixPoints,
   sweepProfile,
+  sweepProfileOnCurve,
 } from './wasm/meshup.js';
 
 
@@ -35,6 +36,7 @@ export type CsgrsModule =
   Curve3DJs: typeof Curve3DJs;
   helixPoints: typeof helixPoints;
   sweepProfile: typeof sweepProfile;
+  sweepProfileOnCurve: typeof sweepProfileOnCurve;
   // TODO: more
 };
 

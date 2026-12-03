@@ -35,6 +35,7 @@ pub mod polygon;
 pub mod mesh;
 pub mod hcurve;
 pub mod sketch;
+pub mod spacecurve;
 
 pub mod csg;
 pub mod triangulated;

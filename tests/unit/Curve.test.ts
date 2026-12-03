@@ -2155,9 +2155,8 @@ describe('Curve.Helix()', () =>
         expect(h.start().distance([5, 0, 0])).toBeLessThan(1e-9);
         expect(h.end().distance([5, 0, 15])).toBeLessThan(1e-6);
         const exact = 10 * Math.hypot(2 * Math.PI * 5, 1.5);
-        // a polyline is a little shorter than the helix through its points
-        expect(h.length()).toBeLessThan(exact);
-        expect(h.length()).toBeGreaterThan(0.99 * exact);
+        // the helix itself, not a polyline through points of it
+        expect(h.length()).toBeCloseTo(exact, 9);
     });
 
     it('turns right-handed, or left with lefthand', () =>
@@ -2180,6 +2179,136 @@ describe('Curve.Helix()', () =>
         const a = 80 * Math.PI / 180;
         expect(end.z).toBeCloseTo(15 * Math.cos(a), 6);
         expect(end.x).toBeCloseTo(5 + 15 * Math.sin(a), 6);
+    });
+});
+
+describe('a curve in space', () =>
+{
+    const helix = () => Curve.Helix(5, 15, 3600);
+    // Three legs, no two corners in one plane.
+    const pipe = () => Curve.Polyline([0, 0, 0], [10, 0, 0], [10, 8, 0], [10, 8, 6]);
+
+    it('is not planar, and says what it is', () =>
+    {
+        expect(helix().isPlanar()).toBe(false);
+        expect(helix().inner().isPlanar()).toBe(false);
+        expect(pipe().inner().isPlanar()).toBe(false);
+        expect(pipe().subtype()).toBe('Polyline');
+        expect(Curve.Polyline([0, 0, 0], [10, 0, 0], [10, 8, 0]).inner().isPlanar()).toBe(true);
+    });
+
+    it('a helix has its exact points and tangents', () =>
+    {
+        const h = helix();
+        // halfway up: five turns on, back above the start
+        expect(h.pointAtParam(0.5).distance([5, 0, 7.5])).toBeLessThan(1e-9);
+        const tangent = h.inner().tangentAt(0);
+        const pitch = Math.hypot(2 * Math.PI * 5, 1.5);
+        expect(tangent.y).toBeCloseTo(2 * Math.PI * 5 / pitch, 6);
+        expect(tangent.z).toBeCloseTo(1.5 / pitch, 6);
+        expect(h.paramClosestToPoint([6, 0, 7.5])).toBeCloseTo(0.5, 9);
+    });
+
+    it('reverse, trim and split stay in space and agree with pointAt', () =>
+    {
+        const h = helix();
+        const back = h.copy().reverse();
+        expect(back.isPlanar()).toBe(false);
+        expect(back.start().distance(h.end())).toBeLessThan(1e-9);
+        expect(back.pointAtParam(0.25).distance(h.pointAtParam(0.75))).toBeLessThan(1e-9);
+
+        const part = h.copy().trim(0.2, 0.7);
+        expect(part.start().distance(h.pointAtParam(0.2))).toBeLessThan(1e-9);
+        expect(part.end().distance(h.pointAtParam(0.7))).toBeLessThan(1e-9);
+        expect(part.length()).toBeCloseTo(h.length() / 2, 9);
+
+        const p = pipe();
+        const halves = p.split(0.5) as Curve[];
+        expect(halves.length).toBe(2);
+        expect(halves[0].end().distance(p.pointAtParam(0.5))).toBeLessThan(1e-9);
+        expect(halves[0].length() + halves[1].length()).toBeCloseTo(24, 9);
+    });
+
+    it('vertices and control points are the points in space', () =>
+    {
+        const points = pipe().controlPoints().map(p => p.toArray());
+        expect(points).toEqual([[0, 0, 0], [10, 0, 0], [10, 8, 0], [10, 8, 6]]);
+        expect(pipe().spans().length).toBe(3);
+    });
+
+    it('fillet rounds the corners of a polyline in space with exact arcs', () =>
+    {
+        const rounded = pipe().fillet(2)!;
+        expect(rounded.isPlanar()).toBe(false);
+        // each right corner trades 2·r of line for a quarter circle
+        expect(rounded.length()).toBeCloseTo(24 - 8 + 2 * Math.PI, 9);
+        expect(rounded.inner().segmentCount()).toBe(5);
+        const arcs = rounded.spanParams().filter(s => s.kind === 'arc');
+        expect(arcs.length).toBe(2);
+        arcs.forEach(a => expect((a as { radius: number }).radius).toBeCloseTo(2, 9));
+        // only the second corner
+        expect(pipe().fillet(2, new Uint32Array([2]))!.inner().segmentCount()).toBe(4);
+    });
+
+    it('chamfer cuts the corners of a polyline in space', () =>
+    {
+        const cut = pipe().chamfer(1);
+        expect(cut.length()).toBeCloseTo(24 - 4 + 2 * Math.SQRT2, 9);
+        expect(cut.subtype()).toBe('Polyline');
+    });
+
+    it('a spline through points in space passes through them', () =>
+    {
+        const points: [number, number, number][] = [[0, 0, 0], [10, 2, 5], [12, 14, -3], [30, 15, 8]];
+        const spline = Curve.Interpolated(...points);
+        expect(spline.isPlanar()).toBe(false);
+        expect(spline.subtype()).toBe('Spline');
+        points.forEach(p => expect(spline.distance(new Point(p))).toBeLessThan(1e-9));
+        expect(spline.start().distance(points[0])).toBeLessThan(1e-9);
+        expect(spline.end().distance(points[3])).toBeLessThan(1e-9);
+    });
+
+    it('smooth bends the corners and keeps the vertices', () =>
+    {
+        const smooth = pipe().smooth();
+        expect(smooth.subtype()).toBe('Spline');
+        [[0, 0, 0], [10, 0, 0], [10, 8, 0], [10, 8, 6]].forEach(p => expect(smooth.distance(new Point(p))).toBeLessThan(1e-9));
+        expect(smooth.length()).toBeGreaterThan(Math.hypot(10, 8, 6));
+        // in a plane too
+        const flat = Curve.Polyline([0, 0, 0], [10, 0, 0], [10, 8, 0]).smooth();
+        expect(flat.isPlanar()).toBe(true);
+        expect(flat.distance(new Point([10, 0, 0]))).toBeLessThan(1e-9);
+    });
+
+    it('moves, turns, scales and mirrors as one curve', () =>
+    {
+        const h = helix();
+        expect(h.copy().translate([1, 2, 3]).end().distance([6, 2, 18])).toBeLessThan(1e-9);
+        expect(h.copy().rotateZ(90).start().distance([0, 5, 0])).toBeLessThan(1e-9);
+        expect(h.copy().scale(2).length()).toBeCloseTo(2 * h.length(), 9);
+        const mirrored = h.copy().mirrorX();
+        expect(mirrored.pointAtParam(0.025).distance([0, 5, 0.375])).toBeLessThan(1e-9);
+        expect(mirrored.start().distance([-5, 0, 0])).toBeLessThan(1e-9);
+    });
+
+    it('joins a curve out of its plane into one curve in space', () =>
+    {
+        const lead = Curve.Polyline([5, -4, 0], [5, 0, 0]);
+        const joined = Curve.Compound([lead, Curve.Helix(5, 15, 360)]);
+        expect(joined.isPlanar()).toBe(false);
+        expect(joined.length()).toBeCloseTo(4 + Math.hypot(2 * Math.PI * 5, 15), 9);
+        expect(joined.end().distance([5, 0, 15])).toBeLessThan(1e-9);
+    });
+
+    it('a pipe along a filleted path in space', () =>
+    {
+        const path = pipe().fillet(2)!;
+        const pipeSolid = Curve.Circle(0.5, [0, 0, 0], [1, 0, 0]).sweep(path)!;
+        expect(pipeSolid.volume()!).toBeGreaterThan(0.97 * Math.PI * 0.25 * path.length());
+        expect(pipeSolid.volume()!).toBeLessThan(Math.PI * 0.25 * path.length());
+        const bbox = pipeSolid.bbox();
+        expect(bbox.max().z).toBeCloseTo(6, 6);
+        expect(bbox.min().x).toBeCloseTo(0, 6);
     });
 });
 

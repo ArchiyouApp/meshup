@@ -47,6 +47,11 @@ export class Curve3DJs {
    */
   holeCount(): number;
   /**
+   * A helix about `direction` through `pivot`, with the geometry of brep's helix (see
+   * [`SpaceCurve::helix`]): `angle` and `cone_semi_angle` in degrees.
+   */
+  static makeHelix(radius: number, height: number, angle: number, pivot: Point3Js, direction: Vector3Js, lefthand: boolean, cone_semi_angle?: number | null): Curve3DJs;
+  /**
    * Unit tangent at normalised arc-length parameter `t` in `[0, 1]`.
    */
   tangentAt(t: number): Vector3Js;
@@ -244,8 +249,7 @@ export class Curve3DJs {
    * direction `(x·e, y·e)` — see [`hcurve::support_extent`]. A degenerate direction
    * (world axis perpendicular to the plane) contributes only the origin term.
    *
-   * A non-coplanar polyline keeps its retained true 3D vertices, so it is measured
-   * directly from those.
+   * A curve in space is measured over its own tessellation.
    */
   bbox(tol?: number | null): Float64Array;
   /**
@@ -290,8 +294,8 @@ export class Curve3DJs {
    * is why `Sketch().lineTo().arcTo().close()` lost its arcs: every `Sketch.end()`
    * funnels through that join.
    *
-   * `others` are mapped into this curve's plane by an exact similarity; a non-coplanar
-   * operand is an error.
+   * `others` are mapped into this curve's plane by an exact similarity. With an operand
+   * out of that plane the result is a curve in space.
    * NOTE: takes `other` by REFERENCE, one curve at a time, and callers fold.
    *
    * It originally took `Vec<Curve3DJs>`, which looks natural but is a trap: wasm-bindgen
@@ -359,6 +363,10 @@ export class Curve3DJs {
    */
   offset(distance: number, tol?: number | null, corner?: string | null): Curve3DJs;
   /**
+   * A smooth curve through this curve's vertices (see [`SpaceCurve::smooth`]).
+   */
+  smooth(): Curve3DJs;
+  /**
    * Boolean against another closed curve (`union`/`intersection`/`difference`/
    * `xor`), computed on **native geometry** (arcs/lines preserved, nothing
    * tessellated). The other curve is mapped into this curve's plane by an exact
@@ -419,7 +427,7 @@ export class Curve3DJs {
    */
   intersect(other: Curve3DJs, tol?: number | null): Point3Js[];
   /**
-   * A `Curve3DJs` is planar by construction.
+   * Whether the curve lies in a plane. A curve in space does not.
    */
   isPlanar(): boolean;
   /**
@@ -1007,6 +1015,10 @@ export class SketchJs {
   debugGeometry(): string;
   extrudeVector(dir: Vector3Js): MeshJs;
   static rightTriangle(width: number, height: number, metadata: any): SketchJs;
+  /**
+   * The sketch swept along a curve, on the curve's own frames.
+   */
+  sweepOnCurve(path: Curve3DJs): MeshJs;
   toMultiPolygon(): string;
   static circleWithFlat(radius: number, segments: number, flat_dist: number, metadata: any): SketchJs;
   static roundedRectangle(width: number, height: number, corner_radius: number, corner_segments: number, metadata: any): SketchJs;
@@ -1183,6 +1195,12 @@ export function setTessellationQuality(segments_per_turn: number, chord_toleranc
  */
 export function sweepProfile(rings: any, closed_profile: boolean, path: any, up: Float64Array, solid: boolean, auto_rotate: boolean): MeshJs;
 
+/**
+ * [`sweep_profile`] along a curve, on the curve's own frames (see
+ * `sketch::sweep::sweep_profile_on_curve`).
+ */
+export function sweepProfileOnCurve(rings: any, closed_profile: boolean, path: Curve3DJs, up: Float64Array, solid: boolean, auto_rotate: boolean): MeshJs;
+
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
 
 export interface InitOutput {
@@ -1238,6 +1256,7 @@ export interface InitOutput {
   readonly curve3djs_makeCircle: (a: number, b: number, c: number) => [number, number, number];
   readonly curve3djs_makeEllipse: (a: number, b: number, c: number, d: number, e: number) => [number, number, number];
   readonly curve3djs_makeEllipticalArc: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
+  readonly curve3djs_makeHelix: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) => [number, number, number];
   readonly curve3djs_makeInterpolated: (a: number, b: number, c: number) => [number, number, number];
   readonly curve3djs_makeLine: (a: number, b: number) => [number, number, number];
   readonly curve3djs_makePolyline: (a: number, b: number, c: number) => [number, number, number];
@@ -1257,6 +1276,7 @@ export interface InitOutput {
   readonly curve3djs_segmentCount: (a: number) => number;
   readonly curve3djs_segmentTessellations: (a: number, b: number, c: number) => [number, number, number];
   readonly curve3djs_selfIntersects: (a: number, b: number, c: number) => [number, number, number];
+  readonly curve3djs_smooth: (a: number) => [number, number, number];
   readonly curve3djs_spanParams: (a: number) => [number, number, number];
   readonly curve3djs_spans: (a: number) => [number, number, number, number];
   readonly curve3djs_splitAtCurve: (a: number, b: number) => [number, number, number, number];
@@ -1473,6 +1493,7 @@ export interface InitOutput {
   readonly sketchjs_star: (a: number, b: number, c: number, d: any) => number;
   readonly sketchjs_supershape: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: any) => number;
   readonly sketchjs_sweep: (a: number, b: number, c: number) => number;
+  readonly sketchjs_sweepOnCurve: (a: number, b: number) => [number, number, number];
   readonly sketchjs_teardrop: (a: number, b: number, c: number, d: any) => number;
   readonly sketchjs_text: (a: number, b: number, c: number, d: number, e: number, f: any) => number;
   readonly sketchjs_toArrays: (a: number) => any;
@@ -1486,6 +1507,7 @@ export interface InitOutput {
   readonly sketchjs_union: (a: number, b: number) => number;
   readonly sketchjs_xor: (a: number, b: number) => number;
   readonly sweepProfile: (a: any, b: number, c: any, d: number, e: number, f: number, g: number) => [number, number, number];
+  readonly sweepProfileOnCurve: (a: any, b: number, c: number, d: number, e: number, f: number, g: number) => [number, number, number];
   readonly vector3js_abs: (a: number) => number;
   readonly vector3js_add: (a: number, b: number) => number;
   readonly vector3js_angle: (a: number, b: number) => number;

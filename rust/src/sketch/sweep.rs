@@ -14,21 +14,16 @@
 
 use crate::csg::CSG;
 use crate::float_types::{Real, tolerance};
+use crate::hcurve::{self, TessQuality};
 use crate::mesh::Mesh;
 use crate::polygon::Polygon;
 use crate::sketch::Sketch;
+use crate::spacecurve::SpaceCurve;
 use crate::vertex::Vertex;
 use nalgebra::{Isometry3, Matrix3, Point3, Rotation3, Translation3, UnitQuaternion, Vector3};
 use std::fmt::Debug;
 
-/// Points along a helix, with the geometry of OCC's helix on a `Geom_CylindricalSurface` or
-/// `Geom_ConicalSurface` (as brep's `Wire.makeHelix()` builds it):
-///
-/// * it starts at `pivot + radius · X`, with X picked from `direction` by `gp_Ax2`'s rule;
-/// * `lefthand` turns the other way about `direction`;
-/// * with `cone_semi_angle` the surface parameter runs along the cone's generatrix, so per
-///   turn the radius grows by `pitch · sin α` and the height by `pitch · cos α`. A tapered
-///   helix is `height · cos α` tall. 0 and ±90 give a cylinder, as on brep.
+/// Points along a helix: the tessellation of [`SpaceCurve::helix`], which has the geometry.
 ///
 /// `per_turn` points per turn (at least 8), evenly spaced in angle; first and last included.
 pub fn helix_points(
@@ -42,31 +37,13 @@ pub fn helix_points(
     per_turn: usize,
 ) -> Vec<Point3<Real>>
 {
-    let z = if direction.norm() > tolerance() { direction.normalize() } else { Vector3::z() };
-    let x = ax2_x_direction(&z);
-    let y = z.cross(&x);
-    let turns = angle / 360.0;
-    if turns.abs() < tolerance()
+    let quality = TessQuality { segments_per_turn: per_turn as f64, ..hcurve::quality() };
+    match SpaceCurve::helix(radius, height, angle, pivot, direction, lefthand, cone_semi_angle)
     {
-        return vec![pivot + x * radius];
+        Ok(helix) => helix.tessellate(&quality),
+        // No turn and no height: only the start point.
+        Err(_) => vec![pivot + ax2_x_direction(&direction) * radius],
     }
-    let pitch = height / turns;
-    let hand = if lefthand { -1.0 } else { 1.0 };
-    let (grow, rise) = match cone_semi_angle.map(|a| a.clamp(-90.0, 90.0))
-    {
-        Some(a) if a != 0.0 && a.abs() != 90.0 => (a.to_radians().sin(), a.to_radians().cos()),
-        _ => (0.0, 1.0),
-    };
-    let count = ((turns.abs() * per_turn.max(8) as Real).ceil() as usize).max(1);
-    (0..=count)
-        .map(|i| {
-            let t = turns * i as Real / count as Real;
-            let u = hand * 2.0 * std::f64::consts::PI as Real * t;
-            let v = pitch * t;
-            let r = radius + v * grow;
-            pivot + x * (r * u.cos()) + y * (r * u.sin()) + z * (v * rise)
-        })
-        .collect()
 }
 
 /// The X direction OCC's `gp_Ax2(P, V)` picks for a main direction `V`: perpendicular to it,
@@ -278,6 +255,39 @@ pub fn sweep_profile<S: Clone + Debug + Send + Sync>(
     metadata: Option<S>,
 ) -> Mesh<S>
 {
+    sweep_profile_frames(rings, closed_profile, &sweep_frames(path, up), path_is_closed(path), up.is_some(), solid, auto_rotate, metadata)
+}
+
+/// [`sweep_profile`] along a curve instead of points: the frames are the curve's own
+/// ([`SpaceCurve::frames`]), from its exact tangents, one per point of its tessellation.
+pub fn sweep_profile_on_curve<S: Clone + Debug + Send + Sync>(
+    rings: &[Vec<Point3<Real>>],
+    closed_profile: bool,
+    path: &SpaceCurve,
+    quality: &TessQuality,
+    up: Option<Vector3<Real>>,
+    solid: bool,
+    auto_rotate: bool,
+    metadata: Option<S>,
+) -> Mesh<S>
+{
+    sweep_profile_frames(rings, closed_profile, &path.frames(quality, up), path.closed(), up.is_some(), solid, auto_rotate, metadata)
+}
+
+/// The sweep of [`sweep_profile`] over frames that are already there. `fixed_up` says they
+/// were built from one direction, which leaves `auto_rotate` without effect.
+#[allow(clippy::too_many_arguments)]
+fn sweep_profile_frames<S: Clone + Debug + Send + Sync>(
+    rings: &[Vec<Point3<Real>>],
+    closed_profile: bool,
+    frames: &[Isometry3<Real>],
+    closed_path: bool,
+    fixed_up: bool,
+    solid: bool,
+    auto_rotate: bool,
+    metadata: Option<S>,
+) -> Mesh<S>
+{
     let rings: Vec<Vec<Point3<Real>>> = rings
         .iter()
         .map(|r| match (r.first(), r.last())
@@ -291,24 +301,22 @@ pub fn sweep_profile<S: Clone + Debug + Send + Sync>(
     {
         return Mesh::new();
     };
-    let frames = sweep_frames(path, up);
     if frames.len() < 2
     {
         return Mesh::new();
     }
     let tangent = frames[0].rotation * Vector3::z();
     let to_local = |p: &Point3<Real>| frames[0].inverse_transform_point(p);
-    let closed_path = path_is_closed(path);
     if !closed_profile || exterior.len() < 3
     {
         let line: Vec<Point3<Real>> = exterior.iter().map(to_local).collect();
-        return sweep_rings(&[line], &[], &frames, closed_path, metadata);
+        return sweep_rings(&[line], &[], frames, closed_path, metadata);
     }
 
     let centre = Point3::from(exterior.iter().map(|p| p.coords).sum::<Vector3<Real>>() / exterior.len() as Real);
     let normal = newell_normal(exterior);
     let along = if normal.dot(&tangent) < 0.0 { -normal } else { normal };
-    let turn = if auto_rotate && up.is_none()
+    let turn = if auto_rotate && !fixed_up
     {
         Rotation3::rotation_between(&along, &tangent).unwrap_or_else(Rotation3::identity)
     }
@@ -359,7 +367,7 @@ pub fn sweep_profile<S: Clone + Debug + Send + Sync>(
     {
         Vec::new()
     };
-    sweep_rings(&local_rings, &caps, &frames, closed_path, metadata)
+    sweep_rings(&local_rings, &caps, frames, closed_path, metadata)
 }
 
 fn newell_normal(ring: &[Point3<Real>]) -> Vector3<Real>
@@ -511,6 +519,24 @@ mod tests
                 assert!(v.normal.dot(&face) > 0.0);
             });
         });
+    }
+
+    #[test]
+    fn thread_on_the_curve_itself()
+    {
+        // The same thread on the helix as a curve: frames from its exact tangents.
+        let helix = SpaceCurve::helix(5.0, 15.0, 3600.0, Point3::origin(), Vector3::z(), false, None).unwrap();
+        let quality = TessQuality { segments_per_turn: 32.0, ..TessQuality::default() };
+        let on_curve: Mesh<()> =
+            sweep_profile_on_curve(&[tooth()], true, &helix, &quality, Some(Vector3::z()), true, false, None);
+        let path = helix_points(5.0, 15.0, 3600.0, Point3::origin(), Vector3::z(), false, None, 32);
+        let on_points: Mesh<()> = sweep_profile(&[tooth()], true, &path, Some(Vector3::z()), true, false, None);
+        assert_eq!(on_curve.polygons.len(), on_points.polygons.len());
+        assert!((volume(&on_curve) - volume(&on_points)).abs() < 1e-6);
+        assert!(on_curve.is_manifold());
+        // Without `up` the frames turn as little as possible: the profile drifts round the path.
+        let drifting: Mesh<()> = sweep_profile_on_curve(&[tooth()], true, &helix, &quality, None, true, false, None);
+        assert!((volume(&drifting) - volume(&on_curve)).abs() > 1.0);
     }
 
     #[test]

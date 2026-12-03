@@ -2,6 +2,7 @@ use crate::float_types::Real;
 use crate::io::svg::{FromSVG, ToSVG};
 use crate::sketch::Sketch;
 use crate::csg::CSG;
+use crate::wasm::curve_js::Curve3DJs;
 use crate::wasm::{
     js_metadata_to_string, matrix_js::Matrix4Js, mesh_js::MeshJs, point_js::Point3Js,
     vector_js::Vector3Js,
@@ -384,6 +385,13 @@ impl SketchJs {
         let path_points: Vec<Point3<Real>> = path.into_iter().map(|p| p.inner).collect();
         let mesh = self.inner.sweep(&path_points);
         MeshJs { inner: mesh }
+    }
+
+    /// The sketch swept along a curve, on the curve's own frames.
+    #[wasm_bindgen(js_name = sweepOnCurve)]
+    pub fn sweep_on_curve(&self, path: &Curve3DJs) -> Result<MeshJs, JsValue> {
+        let path = path.to_space().map_err(|e| JsValue::from_str(&e))?;
+        Ok(MeshJs { inner: self.inner.sweep_on_curve(&path, &crate::hcurve::quality()) })
     }
 
     // NOTE: SketchJs had geo-buf-backed `offset`, `offsetRounded` and `straightSkeleton`
@@ -922,5 +930,19 @@ pub fn sweep_profile(rings: JsValue, closed_profile: bool, path: JsValue, up: Ve
     let path = pts(from_value(path)?);
     let up = (up.len() == 3).then(|| Vector3::new(up[0], up[1], up[2]));
     let mesh = crate::sketch::sweep::sweep_profile(&rings, closed_profile, &path, up, solid, auto_rotate, None);
+    Ok(MeshJs { inner: mesh })
+}
+
+/// [`sweep_profile`] along a curve, on the curve's own frames (see
+/// `sketch::sweep::sweep_profile_on_curve`).
+#[wasm_bindgen(js_name = sweepProfileOnCurve)]
+pub fn sweep_profile_on_curve(rings: JsValue, closed_profile: bool, path: &Curve3DJs, up: Vec<f64>, solid: bool,
+                              auto_rotate: bool) -> Result<MeshJs, JsValue>
+{
+    let pts = |r: Vec<[f64; 3]>| r.into_iter().map(Point3::from).collect::<Vec<Point3<Real>>>();
+    let rings: Vec<Vec<Point3<Real>>> = from_value::<Vec<Vec<[f64; 3]>>>(rings)?.into_iter().map(pts).collect();
+    let path = path.to_space().map_err(|e| JsValue::from_str(&e))?;
+    let up = (up.len() == 3).then(|| Vector3::new(up[0], up[1], up[2]));
+    let mesh = crate::sketch::sweep::sweep_profile_on_curve(&rings, closed_profile, &path, &crate::hcurve::quality(), up, solid, auto_rotate, None);
     Ok(MeshJs { inner: mesh })
 }

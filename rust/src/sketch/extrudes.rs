@@ -876,9 +876,21 @@ impl<S: Clone + Debug + Send + Sync> Sketch<S> {
     ///
     /// The same core as `sweep::sweep_profile`, which carries a 3-D profile rigidly instead.
     pub fn sweep(&self, path: &[Point3<Real>]) -> Mesh<S> {
-        use crate::sketch::sweep::{path_is_closed, sweep_frames, sweep_rings};
+        use crate::sketch::sweep::{path_is_closed, sweep_frames};
+        self.sweep_frames(&sweep_frames(path, None), path_is_closed(path))
+    }
+
+    /// [`Self::sweep`] along a curve: the frames are the curve's own, turning as little as
+    /// possible along it (`SpaceCurve::frames`).
+    pub fn sweep_on_curve(&self, path: &crate::spacecurve::SpaceCurve, quality: &crate::hcurve::TessQuality) -> Mesh<S> {
+        self.sweep_frames(&path.frames(quality, None), path.closed())
+    }
+
+    /// The sketch carried over frames that are already there.
+    fn sweep_frames(&self, frames: &[nalgebra::Isometry3<Real>], closed_path: bool) -> Mesh<S> {
+        use crate::sketch::sweep::sweep_rings;
         use geo::Geometry;
-        if path.len() < 2 || self.geometry.0.is_empty() {
+        if frames.len() < 2 || self.geometry.0.is_empty() {
             return Mesh::new();
         }
         let polygons: Vec<&GeoPolygon<Real>> = self
@@ -909,8 +921,7 @@ impl<S: Clone + Debug + Send + Sync> Sketch<S> {
                 Sketch::<()>::triangulate_with_holes(&ext, &hole_refs)
             })
             .collect();
-        let frames = sweep_frames(path, None);
-        sweep_rings(&rings, &caps, &frames, path_is_closed(path), self.metadata.clone())
+        sweep_rings(&rings, &caps, frames, closed_path, self.metadata.clone())
     }
 }
 
