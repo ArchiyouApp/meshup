@@ -23,13 +23,17 @@ The generated artifacts src/wasm/* and src/meshup-js-binary.ts are committed on 
 Before publishing, `pnpm check:wasm-integrity` and `pnpm check:pack` must pass — they guard
 against the base64 blob drifting from the .wasm, and against the tarball losing files.
 
-`meshup_bg.wasm` must ship, in **both** `src/wasm/` (for deep-src importers) and `dist/wasm/`
-(copied by tsup's `onSuccess`; that is where `dist/index.js` resolves it). This used to be the
-opposite rule. src/loader.ts prefers the file over the inlined base64, and bundlers resolve
-its `new URL('./wasm/meshup_bg.wasm', import.meta.url)` at **build** time — a missing binary
-is a "Module not found" error in the consumer's build that no runtime fallback can rescue.
-Do not "optimise" the tarball by dropping it, and do not rewrite that URL expression: only
-the literal form is statically recognised, anything else silently becomes a 404.
+The tarball is `dist/` only. The published `exports` (publishConfig) expose just the package
+root, so nothing in `src/` could be imported from it; shipping `src/` only added two more
+copies of the kernel. The kernel ships twice, and `check:pack` holds it there:
+`dist/wasm/meshup_bg.wasm` (copied by tsup's `onSuccess`, with `meshup.d.ts` and the csgrs
+`LICENSE`) and the base64 fallback in its own lazy chunk.
+
+`dist/wasm/meshup_bg.wasm` must ship. src/loader.ts prefers the file over the inlined base64,
+and bundlers resolve its `new URL('./wasm/meshup_bg.wasm', import.meta.url)` at **build**
+time — a missing binary is a "Module not found" error in the consumer's build that no runtime
+fallback can rescue. Do not rewrite that URL expression: only the literal form is statically
+recognised, anything else silently becomes a 404.
 
 Equally load-bearing: `tsup.config.ts` must keep `splitting: true`, or esbuild inlines the
 loader's dynamic base64 import back into `dist/index.js` and the file path buys nothing. 

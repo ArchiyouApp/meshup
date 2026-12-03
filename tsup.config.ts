@@ -21,9 +21,13 @@ export default defineConfig({
   // relative to dist/, so the binary has to sit there too. esbuild does not
   // rewrite that expression, and consumer bundlers resolve it at BUILD time —
   // a missing file is their build error, not a runtime fallback.
+  // meshup.d.ts: the declarations tsc writes to dist/ import './wasm/meshup.js' for the
+  // kernel's types, which resolve to it. LICENSE: the csgrs MIT notice travels with the
+  // binary built from csgrs.
   onSuccess: async () =>
   {
     await mkdir('dist/wasm', { recursive: true });
-    await copyFile('src/wasm/meshup_bg.wasm', 'dist/wasm/meshup_bg.wasm');
+    await Promise.all(['meshup_bg.wasm', 'meshup.d.ts', 'LICENSE']
+      .map((f) => copyFile(`src/wasm/${f}`, `dist/wasm/${f}`)));
   },
 });

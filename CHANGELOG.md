@@ -69,6 +69,13 @@ versions may contain breaking changes.
   size. Mesh operations are as fast as before; curve booleans are about 8% and curve offsets
   about 21% slower.
 
+- **The tarball ships `dist/` only: 7.9 MB packed, 20.6 MB unpacked (was 19.2 MB and
+  52.1 MB).** It carried the kernel four times: `.wasm` and base64 in both `src/` and `dist/`.
+  `src/` could not be imported since 0.3.0, when the published `exports` were narrowed to the
+  package root. The kernel now ships as `dist/wasm/meshup_bg.wasm` and, as the fallback,
+  base64 in its own lazy chunk. The csgrs MIT notice moved with the binary to
+  `dist/wasm/LICENSE`.
+
 - **The kernel is built without the `+exception-handling` target feature.** It never took
   effect: stable Rust builds wasm32 with `panic = "abort"` whatever the target features say.
   So the `catch_unwind` around boolmesh only works in native builds; in the wasm kernel a
@@ -126,6 +133,11 @@ versions may contain breaking changes.
   exactly as well.
 
 ### Fixed
+
+- **The published types resolve the kernel's types.** The declarations in `dist/` import
+  `./wasm/meshup.js`, and `dist/wasm/meshup.d.ts` was never shipped, so a consumer
+  type-checking with `skipLibCheck: false` got "Cannot find module './wasm/meshup.js'" from
+  `Bbox`, `Curve`, `OBbox` and others. It ships now.
 
 - **Projections keep the style of their shapes.** A single Mesh's `isometry()`,
   `elevation()` and `section()`, and a collection of one mesh, dropped the mesh's colour and

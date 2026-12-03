@@ -3,11 +3,11 @@ THIRD-PARTY NOTICES for meshup (@archiyou/meshup)
 
 meshup itself is licensed under the Apache License 2.0 (see LICENSE).
 
-meshup ships a WebAssembly binary compiled from the Rust crate in `rust/`. That
-binary is embedded as a base64 string in `src/meshup-js-binary.ts` and is
-consequently also contained in the published bundle `dist/index.js`. It links in
-the third-party Rust crates listed below, so every distribution of this npm
-package is also a distribution of those works.
+meshup ships a WebAssembly binary compiled from the Rust crate in `rust/`, as
+`dist/wasm/meshup_bg.wasm` and, as a fallback, base64-encoded in a lazily loaded
+chunk of the published bundle. It links in the third-party Rust crates listed
+below, so every distribution of this npm package is also a distribution of those
+works.
 
 The Rust source tree itself is not published to npm; it lives at
 https://github.com/ArchiyouApp/meshup.
@@ -16,10 +16,11 @@ https://github.com/ArchiyouApp/meshup.
 1. csgrs / csg.js  —  MIT
 -------------------------------------------------------------------------------
 The Rust kernel in `rust/` is a fork of csgrs (https://github.com/timschmidt/csgrs)
-by Timothy Schmidt, which derives from csg.js by Evan Wallace. `src/wasm/meshup.js`
-and `src/wasm/*.d.ts` are wasm-bindgen output generated from that source.
+by Timothy Schmidt, which derives from csg.js by Evan Wallace. The wasm-bindgen glue
+bundled into `dist/index.js` and `dist/wasm/meshup.d.ts` are generated from that
+source.
 
-The same notice is shipped verbatim as `src/wasm/LICENSE`.
+The same notice is shipped verbatim as `dist/wasm/LICENSE`.
 
     MIT License
 
