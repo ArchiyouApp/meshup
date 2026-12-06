@@ -1530,9 +1530,6 @@ export interface InitOutput {
   readonly vertexjs_position: (a: number) => number;
   readonly vertexjs_toArray: (a: number) => [number, number];
   readonly vertexjs_toString: (a: number) => [number, number];
-  readonly init_panic_hook: () => void;
-  readonly vector3js_new: (a: number, b: number, c: number) => number;
-  readonly setTessellationQuality: (a: number, b: number, c: number, d: number) => void;
   readonly polygonjs_new: (a: number, b: number, c: any) => number;
   readonly point3js_x: (a: number) => number;
   readonly point3js_y: (a: number) => number;
@@ -1552,16 +1549,19 @@ export interface InitOutput {
   readonly vector3js_y: (a: number) => number;
   readonly vector3js_z: (a: number) => number;
   readonly planejs_new: (a: number, b: number) => number;
+  readonly vector3js_new: (a: number, b: number, c: number) => number;
   readonly __wbg_raycasthitjs_free: (a: number, b: number) => void;
   readonly __wbg_vector3js_free: (a: number, b: number) => void;
+  readonly setTessellationQuality: (a: number, b: number, c: number, d: number) => void;
+  readonly init_panic_hook: () => void;
   readonly __wbindgen_malloc: (a: number, b: number) => number;
   readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
   readonly __wbindgen_exn_store: (a: number) => void;
   readonly __externref_table_alloc: () => number;
   readonly __wbindgen_externrefs: WebAssembly.Table;
   readonly __wbindgen_free: (a: number, b: number, c: number) => void;
-  readonly __externref_drop_slice: (a: number, b: number) => void;
   readonly __externref_table_dealloc: (a: number) => void;
+  readonly __externref_drop_slice: (a: number, b: number) => void;
   readonly __wbindgen_start: () => void;
 }
 

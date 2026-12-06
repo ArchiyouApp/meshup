@@ -33,7 +33,9 @@
 //!
 //! ```text
 //! 1 adjacent face        -> Boundary    naked edge of an open shell; always kept
-//! |n0 . n1| > cos(angle) -> dropped     coplanar: a BSP artifact or tessellation seam
+//! |n0 . n1| > cos(angle) -> smooth seam or coplanar split:
+//!     faces turn away      -> Silhouette  the contour of a curved surface (a cylinder's sides)
+//!     otherwise            -> dropped     a BSP artifact or tessellation seam
 //! (n0.v) * (n1.v) <= 0   -> Silhouette  the faces straddle the view: outer contour
 //! otherwise              -> Feature     a crease between two faces
 //! ```
@@ -1107,10 +1109,13 @@ pub(crate) fn merge_collinear_edges(
 ///
 /// Rules (in priority order):
 /// - **Boundary** (one adjacent face): always keep.
-/// - **Coplanar check first**: if adjacent faces lie on the same geometric plane
-///   (`|n0 · n1|` close to 1) the edge is a BSP-split artifact or interior
-///   tessellation edge — always skip. Both parallel (same-direction coplanar)
-///   and anti-parallel (opposite-winding CSG artifact) cases are caught.
+/// - **Smooth seams first**: if the adjacent faces are closer than the
+///   threshold (`|n0 · n1|` close to 1) the edge is a BSP-split artifact or a
+///   tessellation seam. It is kept only where one face turns towards the viewer
+///   and the other away: that is the silhouette of a curved surface, such as
+///   the two lengthwise lines of a cylinder seen from the side. Truly coplanar
+///   splits and anti-parallel (opposite-winding CSG artifact) seams are
+///   always skipped.
 /// - **Silhouette**: adjacent faces straddle the silhouette plane
 ///   (`dot(n0, view) × dot(n1, view) ≤ 0`).
 /// - **Feature/crease**: angle between adjacent face normals ≥ `feature_thresh`.
@@ -1127,6 +1132,11 @@ pub(crate) fn merge_collinear_edges(
 /// across the full range: increasing it strictly grows the set of edges
 /// classified as coplanar. (The previous `sin(thresh)`-based check folded
 /// values >90° back to their supplement.)
+/// `1 - n0 · n1` below which two faces count as one plane (about 0.08°).
+const COPLANAR_EPS: Real = 1e-6;
+/// `n · view` above which a face counts as facing the viewer.
+const FACING_EPS: Real = 1e-6;
+
 pub(crate) fn classify_edge(
     face_normals: &[Vector3<Real>],
     view_dir: &Vector3<Real>,
@@ -1148,12 +1158,18 @@ pub(crate) fn classify_edge(
             // anti-parallel (opposite-winding) case where dot ≈ -1.
             let dot = n0.dot(&n1);
             let cos_thresh = feature_thresh.cos();
-            if dot.abs() > cos_thresh {
-                return None;
-            }
-
             let d0 = n0.dot(view_dir);
             let d1 = n1.dot(view_dir);
+            if dot.abs() > cos_thresh {
+                // A seam between two facets of one smooth surface is drawn only
+                // where the surface turns away from the viewer: the outline of
+                // a cylinder or sphere. "Front" needs a margin, so that the
+                // numeric noise between two split polygons of one plane seen
+                // edge-on doesn't count as a turn.
+                let smooth_seam = dot > 0.0 && dot < 1.0 - COPLANAR_EPS;
+                let turns_away = (d0 > FACING_EPS) != (d1 > FACING_EPS);
+                return if smooth_seam && turns_away { Some(EdgeKind::Silhouette) } else { None };
+            }
 
             // Silhouette: sign change across view direction
             if d0 * d1 <= 0.0 {
@@ -1567,13 +1583,36 @@ mod tests {
     #[test]
     fn flat_projection_keeps_the_silhouette_of_a_sphere() {
         // The ring around the equator is outline, the rest are creases.
-        // NOTE: a feature angle above the facets' own angle (~30 deg here) drops
-        // the outline too - classify_edge() tests for flat seams before silhouettes.
         let sphere = crate::mesh::Mesh::<()>::sphere(5.0, 12, 8, None);
         let top = Vector3::new(0.0_f64, 0.0, 1.0);
         let r = project_edges_flat(&[&sphere], &[], &top, &Point3::origin(), &top, 15.0);
         assert!(!r.silhouette_indices.is_empty());
         assert!(r.silhouette_indices.len() < r.visible_polylines.len());
+        // A feature angle above the facets' own angle (~30 deg) drops the
+        // creases but keeps the outline.
+        let smooth = project_edges_flat(&[&sphere], &[], &top, &Point3::origin(), &top, 45.0);
+        assert!(!smooth.silhouette_indices.is_empty());
+        assert_eq!(smooth.silhouette_indices.len(), smooth.visible_polylines.len());
+    }
+
+    #[test]
+    fn a_cylinder_seen_from_the_side_keeps_its_lengthwise_outline() {
+        // 32 segments are ~11 deg apart: smoother than a 15 deg feature angle, so
+        // every lengthwise seam is a smooth seam. Only the two where the side
+        // turns away from the viewer are drawn, plus the two cap circles.
+        let cyl = crate::mesh::Mesh::<()>::cylinder(5.0, 20.0, 32, None);
+        let side = Vector3::new(1.0_f64, 0.3, 0.0).normalize();
+        let r = project_edges_flat(&[&cyl], &[], &side, &Point3::origin(), &side, 15.0);
+        let lengthwise: Vec<&Vec<Point3<Real>>> = r.visible_polylines.iter()
+            .filter(|pl| pl.len() >= 2 && (pl[0].z - pl[pl.len() - 1].z).abs() > 19.0)
+            .collect();
+        assert_eq!(lengthwise.len(), 2, "{:?}", r.visible_polylines);
+        // And the raycasting solver agrees.
+        let rc = cyl.project_edges(&side, &Point3::origin(), &side, 15.0, 8, &[]);
+        let rc_lengthwise = rc.visible_polylines.iter()
+            .filter(|pl| pl.len() >= 2 && (pl[0].z - pl[pl.len() - 1].z).abs() > 19.0)
+            .count();
+        assert_eq!(rc_lengthwise, 2, "{:?}", rc.visible_polylines);
     }
 
     #[test]
