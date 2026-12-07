@@ -127,6 +127,10 @@ function worldAxisOf(v: Vec3): number
     return v.findIndex(c => Math.abs(c) > 1 - 1e-6);
 }
 
+/** A panel (a sheet, a wall's board): thinner than this part of its other two sides, and those two
+ *  no further apart than this; a stud or a plank is long and narrow. See _planarUVsForMaterial */
+const PANEL_RATIO = 0.3;
+
 /**
  * A part's own frame for material textures: `[length, acrossA, acrossB]`, unit vectors.
  *
@@ -1095,7 +1099,13 @@ export class GLTFBuilder
         for (let i = 0; i < count; i++) for (let k = 0; k < 3; k++)
         { const v = pos[i * 3 + k]; if (v < mn[k]) mn[k] = v; if (v > mx[k]) mx[k] = v; }
         const ext = [mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2]];
-        const lengthAxis = (frame) ? 0 : (ext[0] >= ext[1] && ext[0] >= ext[2] ? 0 : (ext[1] >= ext[2] ? 1 : 2));
+        // A panel standing up (thin across x or y, as a wall's boards) has its grain level, whatever
+        // its proportions: walls side by side look alike, also a gable wall taller than it is wide
+        const thin = [0, 1, 2].reduce((a, k) => ext[k] < ext[a] ? k : a, 0);
+        const [lo, hi] = [0, 1, 2].filter(k => k !== thin).map(k => ext[k]).sort((a, b) => a - b);
+        const standing = !frame && thin !== 2 && ext[thin] < PANEL_RATIO * lo && lo > PANEL_RATIO * hi;
+        const lengthAxis = (frame) ? 0 : standing ? (thin === 0 ? 1 : 0)
+                         : (ext[0] >= ext[1] && ext[0] >= ext[2] ? 0 : (ext[1] >= ext[2] ? 1 : 2));
         const [axA, axB] = [0, 1, 2].filter(a => a !== lengthAxis); // the two cross-section axes
 
         // Classify each triangle by its (per-face) normal's dominant axis.
