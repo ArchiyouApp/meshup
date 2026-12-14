@@ -622,3 +622,24 @@ describe('Collection.toScreen()', () =>
         expect(moves).toEqual([[5, 6, 7]]);
     });
 });
+
+describe('Collection.exclude()', () =>
+{
+    it('leaves out every reference to the given shapes, and keeps itself as it is', () =>
+    {
+        const a = Solid.Cube(1), b = Solid.Cube(2), c = Solid.Cube(3);
+        const col = new Collection(a, b, c, b);
+        const rest = col.exclude(b);
+        expect(rest.toArray()).toEqual([a, c]);
+        expect(col.count()).toBe(4);
+    });
+
+    it('takes collections and arrays', () =>
+    {
+        const a = Solid.Cube(1), b = Solid.Cube(2), c = Solid.Cube(3), d = Solid.Cube(4);
+        const col = new Collection(a, b, c, d);
+        expect(col.exclude(new Collection(a, c)).toArray()).toEqual([b, d]);
+        expect(col.exclude([a], d).toArray()).toEqual([b, c]);
+        expect(col.exclude().toArray()).toEqual([a, b, c, d]);
+    });
+});

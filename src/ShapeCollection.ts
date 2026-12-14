@@ -547,6 +547,20 @@ export class ShapeCollection<S extends CollectableShape = Shape>
         return new ShapeCollection<S>(...this._shapes.filter(callback));
     }
 
+    /** A new ShapeCollection without the given Shapes: every reference to them is left out.
+     *  Takes Shapes, ShapeCollections (their groups included) and arrays of them. This
+     *  collection stays as it is: remove() takes them out of it instead.
+     *
+     *  @example
+     *  all().exclude(boards).color('grey')
+     */
+    @sceneCarry
+    exclude(...shapes: Array<S | ShapeCollection<any> | Array<any>>): ShapeCollection<S>
+    {
+        const out = new Set<any>(new ShapeCollection<any>(...shapes).toArray());
+        return this.filter(s => !out.has(s));
+    }
+
     /** Sort the Shapes in a new ShapeCollection (does not mutate this one) */
     @sceneCarry
     sort(callback: (a: S, b: S) => number): ShapeCollection<S>
