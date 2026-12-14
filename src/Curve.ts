@@ -4629,7 +4629,12 @@ export class Curve extends Shape
         return new ShapeCollection<any>(this._copy())._iso(cam, resolveProjectionArgs(args, 'Curve.isometry(cam, options)'));
     }
 
-    /** Shorthand alias for {@link isometry}. */
+    /** Shorthand alias for {@link isometry}.
+     *
+     *  @param cam      Direction from the origin toward the viewer. Default `[-1,-1,1]`.
+     *  @param options  Projection settings — see {@link ProjectionOptions}: `{ dims: false,
+     *    labels: false }` leaves the dimension lines, labels and callouts out of the drawing.
+     */
     iso(cam?: PointLike, options?: ProjectionOptions): ShapeCollection<any>;
     iso(cam: PointLike = ISOMETRY_CAM_DEFAULT, ...args: any[]): ShapeCollection<any>
     {

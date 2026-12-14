@@ -2159,7 +2159,16 @@ export class ShapeCollection<S extends CollectableShape = Shape>
         return project(new ForeignCollection(...foreign));
     }
 
-    /** Isometric projection of the collection, added to the active scene layer. */
+    /** Isometric projection of the collection, added to the active scene layer.
+     *
+     *  @param cam      Direction from the origin toward the viewer. Default `[-1,-1,1]`.
+     *  @param options  Projection settings — see {@link ProjectionOptions}: `{ hiddenLines: true }`
+     *    keeps the occluded edges, `{ dims: false, labels: false }` leaves the dimension lines,
+     *    labels and callouts of the shapes out of the drawing.
+     *
+     *  @example
+     *  all().isometry([1, -1, 1], { dims: false, labels: false })
+     */
     isometry(cam?: PointLike, options?: ProjectionOptions): ShapeCollection<any>;
     @colSceneAdd
     isometry(cam: PointLike = ISOMETRY_CAM_DEFAULT, ...args: any[]): ShapeCollection<any>
@@ -2219,7 +2228,16 @@ export class ShapeCollection<S extends CollectableShape = Shape>
         );
     }
 
-    /** Isometric projection of the collection, added to a dedicated 'iso' scene layer. */
+    /** Isometric projection of the collection, added to a dedicated 'iso' scene layer.
+     *
+     *  @param cam      Direction from the origin toward the viewer. Default `[-1,-1,1]`.
+     *  @param options  Projection settings — see {@link ProjectionOptions}: `{ hiddenLines: true }`
+     *    keeps the occluded edges, `{ dims: false, labels: false }` leaves the dimension lines,
+     *    labels and callouts of the shapes out of the drawing.
+     *
+     *  @example
+     *  all().iso([1, -1, 1], { dims: false, labels: false })
+     */
     iso(cam?: PointLike, options?: ProjectionOptions): ShapeCollection<any>;
     @colSceneLayer('iso')
     iso(cam: PointLike = ISOMETRY_CAM_DEFAULT, ...args: any[]): ShapeCollection<any>

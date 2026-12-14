@@ -286,10 +286,14 @@ export interface ProjectionOptions
    *  ones of the projected shapes, `false` for none, or a list of them. Read by the host
    *  app, which owns the annotations; meshup itself ignores it. */
   dims?: boolean | Array<any>;
+  /** The labels and callouts of the projected shapes, drawn into the projection. Default
+   *  `true`, `false` for none: with `dims: false` a projection without annotations. Read by
+   *  the host app, like `dims`. */
+  labels?: boolean;
 }
 
 /** {@link ProjectionOptions} plus the method, with every default filled in. */
-export interface ResolvedProjectionOptions extends Required<Omit<ProjectionOptions, 'dims'>>
+export interface ResolvedProjectionOptions extends Required<Omit<ProjectionOptions, 'dims' | 'labels'>>
 {
   /** Which hidden-line algorithm runs. */
   method: HlrStrategy;

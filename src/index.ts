@@ -112,6 +112,7 @@ export { isPointLike, isAxisDirection } from './types';
 export type { AxisDirection, RowFillDistribute } from './types';
 export { ANNOTATIONS_SVG_START, ANNOTATIONS_SVG_END, ANNOTATION_MARGIN_MM } from './ShapeCollection';
 export type { SpanParams, SpanPoint } from './types';
+export type { ProjectionOptions, HlrStrategy } from './types';
 export { rad, deg, nodeToString, GLTFJsonDocumentToString, gridCounts, moveUntilTouching, MOVE_DIRECTIONS, rowFillOffsets } from './utils';
 
 /*  Scene membership. A method that produces a shape has to say what becomes of it — the

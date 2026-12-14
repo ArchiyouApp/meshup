@@ -2642,7 +2642,13 @@ export class Solid extends Shape
         return Solid._flattenProjectionToScreen(iso, camDirVec);
     }
 
-    /** Shorthand alias for {@link isometry}. */
+    /** Shorthand alias for {@link isometry}.
+     *
+     *  @param cam      Direction from the origin toward the viewer. Default `[-1,-1,1]`.
+     *  @param options  Projection settings — see {@link ProjectionOptions}: `{ hiddenLines: true }`
+     *    keeps the occluded edges, `{ dims: false, labels: false }` leaves the dimension lines,
+     *    labels and callouts out of the drawing.
+     */
     iso(cam?: PointLike, options?: ProjectionOptions): ShapeCollection<Shape>;
     iso(cam: PointLike = ISOMETRY_CAM_DEFAULT, ...args: any[]): ShapeCollection<Shape>
     {
