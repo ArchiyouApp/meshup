@@ -299,6 +299,24 @@ export abstract class Shape
         return this.metadata.name as string | undefined;
     }
 
+    /** The name a flattened copy of this shape goes by: its own with 'Flat' after it (purlin →
+     *  purlinFlat), once. Undefined when this shape has no name. */
+    _flatName(): string | undefined
+    {
+        const name = this.name();
+        return name ? (name.endsWith('Flat') ? name : `${name}Flat`) : undefined;
+    }
+
+    /** Give `flat`, what flattening this shape made, its name (see _flatName): inherited, as a
+     *  copy's is, so `x = shape.flatten()` is still named after its variable */
+    _nameFlat(flat: Shape): void
+    {
+        const name = this._flatName();
+        if (!name) return;
+        flat.name(name);
+        flat._nameInherited = true;
+    }
+
     subtype(): string|null 
     { 
         return (this.metadata?.subtype as string) ?? null;

@@ -2581,7 +2581,10 @@ export class Solid extends Shape
             return true;
         });
 
-        return Solid.fromPolygons(uniquePolys);
+        // named after this one: purlin flattens to purlinFlat
+        const flat = Solid.fromPolygons(uniquePolys);
+        this._nameFlat(flat);
+        return flat;
     }
 
     /** Order- and winding-independent key for this Solid's geometry, used by

@@ -130,3 +130,22 @@ describe('ShapeCollection.flatten()', () =>
         expect(col.toArray().slice(1)).toEqual([faces[0], faces[2]]);
     });
 });
+
+describe('flatten() names', () =>
+{
+    it('names a flattened shape after its source, with Flat after it, once', () =>
+    {
+        const flat = Solid.Box(100, 50, 20).name('purlin').flatten('y');
+        expect(flat.name()).toEqual('purlinFlat');
+        expect(flat._nameInherited).toEqual(true); // a variable it is assigned to still names it
+        expect(flat.flatten('y').name()).toEqual('purlinFlat');
+        expect(Solid.Box(10, 10, 10).flatten().name()).toBeUndefined();
+        expect(Curve.Line([0, 0, 0], [10, 0, 10]).name('rafterLine').flatten('y').name()).toEqual('rafterLineFlat');
+    });
+
+    it('keeps the names of the shapes of a flattened collection', () =>
+    {
+        const col = new ShapeCollection(Solid.Box(100, 50, 20).name('purlin'), Solid.Box(30, 30, 30).moveX(200).name('rafter'));
+        expect(col.flatten('y').toArray().map(s => s.name())).toEqual(['purlinFlat', 'rafterFlat']);
+    });
+});

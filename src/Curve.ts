@@ -2197,6 +2197,8 @@ export class Curve extends Shape
                 this.update((kept.length === 1) ? kept[0] : Curve.Compound(kept));
             }
         }
+        // flat now: named as a flattened Solid is (purlin → purlinFlat)
+        this._nameFlat(this);
         return this;
     }
 
