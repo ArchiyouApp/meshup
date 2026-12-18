@@ -85,6 +85,15 @@ const REVOLVE_FLAT_RING_TOLERANCE = 1e-9;
  *  is a full turn that needs no caps. */
 const REVOLVE_ZERO_ANGLE = 1e-9;
 
+/** The bboxes measured, per kernel curve: `[minX, minY, minZ, maxX, maxY, maxZ]`.
+ *
+ *  A Curve3DJs is never changed in place (it has no `&mut self` method: a transform makes a new
+ *  one), so what it measured stays true for as long as it lives, and a WeakMap lets the entry go
+ *  with it. Measuring is exact and so not cheap (hyperreal arithmetic, a similarity transform per
+ *  world axis: about 5 µs for a line, 60 µs for an arc), and the same curves are measured again
+ *  and again, by dimension lines, the SVG export, projections: the working drawings of
+ *  ur_tiny_diy measured 4,700 curves 35,000 times. */
+const CURVE_BBOXES = new WeakMap<Curve3DJs, ArrayLike<number>>();
 
 /** What an intersection with a Curve can be made of: a Curve wherever the two shapes overlap
  *  along a length, a Vertex wherever they only cross. */
@@ -1506,7 +1515,13 @@ export class Curve extends Shape
      */
     bbox():undefined|Bbox
     {
-        const b = this.inner()?.bbox();
+        const inner = this.inner();
+        let b = CURVE_BBOXES.get(inner); // measured before: see CURVE_BBOXES
+        if (!b)
+        {
+            b = inner?.bbox();
+            if (b) CURVE_BBOXES.set(inner, b);
+        }
         return (b && b.length >= 6)
             ? new Bbox([b[0], b[1], b[2]], [b[3], b[4], b[5]])._fromShape(this)
             : undefined;
