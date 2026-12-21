@@ -149,6 +149,19 @@ describe('GLTFBuilder: box mesh edge extension', () =>
         expect(withExt.length).toBeGreaterThan(0);
     });
 
+    it('a stroke width of 0 draws no edges: the primitive has no edge visibility', async () =>
+    {
+        const scene = SceneNode.root();
+        const cube = Solid.Cube(1);
+        cube.strokeWidth(0);
+        scene.add(cube);
+        const glb = await new GLTFBuilder('z', 'test').addSceneNode(scene).applyExtensions().toGLB();
+        const json = extractGLTFJson(glb);
+        const allPrimitives = (json.meshes ?? []).flatMap((m: any) => m.primitives ?? []);
+        expect(allPrimitives.length).toBeGreaterThan(0);
+        expect(allPrimitives.every((p: any) => p.extensions?.['EXT_mesh_primitive_edge_visibility'] === undefined)).toBe(true);
+    });
+
     it('bitfield is not all-hard (0xAA) — smooth interior edges are 0', async () =>
     {
         const scene = SceneNode.root();

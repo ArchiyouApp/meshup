@@ -1344,6 +1344,9 @@ export class GLTFBuilder
     private _applyMeshExtensions(ext: PendingMeshExt): void
     {
         if (ext.indices.length === 0) return;
+        // A stroke width of 0 asks for no lines at all: no hard edges either (a heatmap of
+        // cells, say, whose class borders would otherwise be drawn as edges)
+        if (ext.style.strokeWidth === 0) return;
 
         const visAcc = this._edgeVisibilityAccessor(ext);
 
