@@ -8,6 +8,12 @@ versions may contain breaking changes.
 
 ### Added
 
+- **`Curve/Polygon.sweep(…, segments)`: facets per full turn of the path**, as `revolve()` has.
+  A screw thread of 24 facets a turn is a third of the size of one at the default quality.
+
+- **`isShapeCollection()` on a single shape** (false). Only a collection had it, so asking it of
+  the result of `intersection()` or `difference()` threw when that result was one shape.
+
 - **`Mesh/Curve.rowFill(until, spacing, direction, distribute, close)`: fill a span with a row.**
   Copies of the shape every `spacing` (centre to centre) along `direction`, over a length or up
   to another shape, like studs in a wall or joists in a floor. `'grid'` (default) keeps the
@@ -60,6 +66,12 @@ versions may contain breaking changes.
   spline or an ellipse builds its arc-length table once instead of once per call.
 
 ### Changed
+
+- **`intersection()` gives every piece, on all shapes.** One shared shape comes back as that
+  shape, several as a `ShapeCollection`; `Curve` already did this. Two solids that meet in
+  several places used to give one `Solid` of loose parts, a `Polygon` kept its largest piece
+  only, and a `ShapeCollection` its first hit only. `Solid.intersect()` works like
+  `difference()`: a volume in several parts replaces the solid by a collection of them.
 
 - **The WASM kernel is 19% smaller: 8.65 MB, 3.34 MB gzipped (was 10.64 MB, 3.92 MB).**
   The release profile in `rust/Cargo.toml` was never read: cargo only takes profiles from the
@@ -142,6 +154,20 @@ versions may contain breaking changes.
 - **`alignByPoints()`** with two points turned a solid about its own center, so the first point did
   not land. It now turns about that point. Curves take two points too, and `Polygon` and
   `ShapeCollection` have it.
+- **`Polygon.extrude()` with a negative length gave a solid turned inside out.** Its volume was
+  right, but a boolean took it for a hole: the intersection with a part that only touched it was
+  that whole part.
+- **`Solid.obbox()` fits a part with a slanted end.** Its axes followed the spread of the corners,
+  so a beam cut at an angle got a turned box that was too wide and too long (56 x 202 instead of
+  50 x 200). It now also tries a box on the largest faces and takes the smallest.
+- **A plan cuts doors and windows out of walls, every time.** A slice paired the points where the
+  plane crosses a face in the order of its corners and split faces as if they were convex. In a
+  wall with a door in it that gave, now and then, the outline of the whole wall with lines across
+  the door. The crossings are now sorted along the cut, holes included, and an outline stays
+  closed when the plane runs along a sill.
+- **Projections: the seam between two sloped cuboids is drawn where they touch.** It was the outline
+  of their bboxes, so boards in a sloped seat got lines outside the boards.
+
 - **The published types resolve the kernel's types.** The declarations in `dist/` import
   `./wasm/meshup.js`, and `dist/wasm/meshup.d.ts` was never shipped, so a consumer
   type-checking with `skipLibCheck: false` got "Cannot find module './wasm/meshup.js'" from

@@ -1204,19 +1204,29 @@ export class Solid extends Shape
      *
      *  NON-REPLACING: this Solid is left exactly as it is; the shared volume comes back as a NEW
      *  Solid that is added to the active layer, so it is visible without an explicit
-     *  addToScene(). Mark this Solid tmp() to keep the result out of the scene. */
+     *  addToScene(). Mark this Solid tmp() to keep the result out of the scene.
+     *
+     *  Two Solids can meet in several places. As with difference(), one part comes back as a
+     *  Solid and several as a ShapeCollection with a Solid for each: isShapeCollection() tells
+     *  which. */
     @sceneAdd
-    intersection(other:Solid): Solid
+    intersection(other:Solid): Solid | ShapeCollection<Solid>
     {
-        return this._copy()._intersection(other);
+        const shared = this._copy()._intersection(other);
+        const parts = shared._separateSolids();
+        return parts.length > 1 ? parts : shared;
     }
 
     /** Keep only the volume this Solid shares with another (boolean AND), replacing this Solid by
      *  it — the mutating counterpart of intersection(), spelled the way union() and difference()
-     *  are (and the way brep's intersect() is). */
-    intersect(other:Solid): this
+     *  are (and the way brep's intersect() is). Like difference(), a volume in several separate
+     *  parts replaces this Solid by a ShapeCollection of them. */
+    @sceneReplaceOrKeep
+    intersect(other:Solid): this | ShapeCollection<Solid>
     {
-        return this._intersection(other);
+        this._intersection(other);
+        const parts = this._separateSolids();
+        return parts.length > 1 ? parts : this;
     }
 
     /** Mutating intersection: keeps only the shared volume and returns `this`. The pure

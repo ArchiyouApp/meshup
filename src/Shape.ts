@@ -328,6 +328,13 @@ export abstract class Shape
         return true;
     }
 
+    /** A single Shape is no ShapeCollection. Both answer this, so a script can ask it of the
+     *  result of an operation that gives either: intersection(), difference(), select(). */
+    isShapeCollection(): boolean
+    {
+        return false;
+    }
+
     //// TYPE GUARD ////
 
     static isShape(o: unknown): o is Shape

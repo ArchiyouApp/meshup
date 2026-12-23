@@ -3,8 +3,8 @@
 
 use crate::float_types::{Real, tolerance};
 use crate::mesh::Mesh;
-use crate::mesh::bsp::Node;
-use crate::mesh::plane::Plane;
+use crate::mesh::plane::{BACK, FRONT, Plane};
+use crate::polygon::Polygon;
 use crate::vertex::Vertex;
 use crate::sketch::Sketch;
 use geo::{
@@ -96,23 +96,12 @@ impl<S: Clone + Debug + Send + Sync> Mesh<S> {
     /// //   - Or empty if no intersection
     /// ```
     pub fn slice(&self, plane: Plane) -> Sketch<S> {
-        // Build a BSP from all of our polygons:
-        let node = Node::from_polygons(&self.polygons.clone());
-
-        // Ask the BSP for coplanar polygons + intersection edges:
-        let (coplanar_polys, intersection_edges) = node.slice(&plane);
+        // Where the plane crosses each face. Not by way of a BSP: that splits faces as if they
+        // were convex, and a wall with a door in it is not
+        let intersection_edges = plane_crossings(&self.polygons, &plane);
 
         // "Knit" those intersection edges into polylines. Each edge is [vA, vB].
         let polylines_3d = unify_intersection_edges(&intersection_edges);
-
-        // Convert each polyline of vertices into a Polygon<S>
-        let mut result_polygons = Vec::new();
-
-        // Add the coplanar polygons. We can re‐assign their plane to `plane` to ensure
-        // they share the exact plane definition (in case of numeric drift).
-        for p in coplanar_polys {
-            result_polygons.push(p);
-        }
 
         let mut new_gc = GeometryCollection::default();
 
@@ -156,6 +145,65 @@ impl<S: Clone + Debug + Send + Sync> Mesh<S> {
             metadata: self.metadata.clone(),
         }
     }
+}
+
+/// The segments in which `plane` crosses the polygons: per polygon every stretch of the plane
+/// inside it, so between its notches and holes.
+///
+/// The crossings of all its rings lie on one line; sorted along it they go in, out, in, out.
+/// A corner on the plane counts as in front of it: the slice is that of the material just
+/// behind the plane, and its outlines stay closed when the plane runs along an edge.
+fn plane_crossings<S: Clone + Debug + Send + Sync>(polygons: &[Polygon<S>], plane: &Plane) -> Vec<[Vertex; 2]> {
+    let corners = || polygons.iter().flat_map(|polygon| polygon.vertices.iter());
+    let has = |side: i8| corners().any(|v| plane.orient_point(&v.position) == side);
+    // a plane that only touches the mesh does not cut it
+    if !has(FRONT) || !has(BACK) {
+        return Vec::new();
+    }
+
+    let crossing = |a: &Vertex, b: &Vertex| -> Option<Vertex> {
+        let (side_a, side_b) = (plane.orient_point(&a.position), plane.orient_point(&b.position));
+        if (side_a == BACK) == (side_b == BACK) {
+            return None;
+        }
+        if side_a != BACK && side_a != FRONT {
+            return Some(*a);
+        }
+        if side_b != BACK && side_b != FRONT {
+            return Some(*b);
+        }
+        let denom = plane.normal().dot(&(b.position - a.position));
+        Some(a.interpolate(b, (plane.offset() - plane.normal().dot(&a.position.coords)) / denom))
+    };
+
+    polygons
+        .iter()
+        .flat_map(|polygon| {
+            let mut points: Vec<Vertex> = std::iter::once(&polygon.vertices)
+                .chain(polygon.holes.iter())
+                .flat_map(|ring| {
+                    (0..ring.len()).filter_map(|i| crossing(&ring[i], &ring[(i + 1) % ring.len()])).collect::<Vec<_>>()
+                })
+                .collect();
+            let Some(first) = points.first().map(|v| v.position) else {
+                return Vec::new();
+            };
+            // the direction of the line: to the point furthest from the first
+            let along = points
+                .iter()
+                .map(|v| v.position - first)
+                .max_by(|a, b| a.norm_squared().total_cmp(&b.norm_squared()))
+                .unwrap_or_default();
+            points.sort_by(|a, b| {
+                (a.position - first).dot(&along).total_cmp(&(b.position - first).dot(&along))
+            });
+            points
+                .chunks_exact(2)
+                .map(|pair| [pair[0], pair[1]])
+                .filter(|[a, b]| (b.position - a.position).norm() > tolerance())
+                .collect()
+        })
+        .collect()
 }
 
 // Build a small helper for hashing endpoints:
@@ -276,5 +324,78 @@ fn extend_chain_forward(
                 break;
             },
         }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use geo::Area;
+    use nalgebra::Vector3;
+
+    /// A wall 5 x 0.265 x 3 with a door from the floor to 2 and a window from 0.9 to 2. Each long
+    /// face is one polygon, with a notch for the door and a hole for the window, as a mesh has
+    /// them after its coplanar faces are merged (a boolean gives triangles). The faces start at
+    /// their corner number `turn`.
+    pub(crate) fn wall_with_openings(turn: usize) -> Mesh<()> {
+        let outline = [(0.0, 0.0), (1.5, 0.0), (1.5, 2.0), (2.3, 2.0), (2.3, 0.0), (5.0, 0.0), (5.0, 3.0), (0.0, 3.0)];
+        let window = [(3.0, 0.9), (3.0, 2.0), (4.0, 2.0), (4.0, 0.9)]; // the other way round
+        let ring = |corners: &[(Real, Real)], y: Real, n: Vector3<Real>| -> Vec<Vertex> {
+            corners.iter().map(|(x, z)| Vertex::new(Point3::new(*x, y, *z), n)).collect()
+        };
+        let face = |y: Real, n: Vector3<Real>, flip: bool| {
+            let (mut outer, mut hole) = (ring(&outline, y, n), ring(&window, y, n));
+            if flip {
+                outer.reverse();
+                hole.reverse();
+            }
+            let count = outer.len();
+            outer.rotate_left(turn % count);
+            let mut polygon = Polygon::new(outer, None);
+            polygon.holes.push(hole);
+            polygon
+        };
+        let sides = |corners: &[(Real, Real)]| -> Vec<Polygon<()>> {
+            (0..corners.len()).map(|i| {
+                let ((ax, az), (bx, bz)) = (corners[i], corners[(i + 1) % corners.len()]);
+                let n = Vector3::new(bz - az, 0.0, ax - bx).normalize();
+                let at = |x: Real, y: Real, z: Real| Vertex::new(Point3::new(x, y, z), n);
+                Polygon::new(vec![at(bx, 0.0, bz), at(ax, 0.0, az), at(ax, 0.265, az), at(bx, 0.265, bz)], None)
+            }).collect()
+        };
+        let faces = [face(0.0, -Vector3::y(), false), face(0.265, Vector3::y(), true)];
+        Mesh::from_polygons(&[faces.to_vec(), sides(&outline), sides(&window)].concat(), None)
+    }
+
+    /// The area of a level cut and how many closed outlines and open lines it has
+    fn cut_at(mesh: &Mesh<()>, z: Real) -> (Real, usize, usize) {
+        mesh.slice(Plane::from_normal(Vector3::z(), z)).geometry.0.iter().fold((0.0, 0, 0), |(area, closed, open), g| match g {
+            Geometry::Polygon(p) => (area + p.unsigned_area(), closed + 1, open),
+            _ => (area, closed, open + 1),
+        })
+    }
+
+    #[test]
+    fn a_slice_leaves_doors_and_windows_open() {
+        // whatever corner each face starts at: that decided which crossings were paired
+        (0..8).for_each(|turn| {
+            let mesh = wall_with_openings(turn);
+            let check = |z: Real, width: Real, outlines: usize| {
+                let (area, closed, open) = cut_at(&mesh, z);
+                assert!((area - width * 0.265).abs() < 1e-9, "at {z}, turned {turn}: area {area}");
+                assert_eq!((closed, open), (outlines, 0), "at {z}, turned {turn}");
+            };
+            check(0.5, 4.2, 2); // door only
+            check(1.5, 3.2, 3); // door and window
+            check(2.5, 5.0, 1); // above both
+            check(0.9, 4.2, 2); // along the sill: the wall just below it
+            check(2.0, 3.2, 3); // along the heads
+        });
+    }
+
+    #[test]
+    fn a_plane_that_only_touches_does_not_cut() {
+        assert_eq!(cut_at(&wall_with_openings(0), 3.0), (0.0, 0, 0));
+        assert_eq!(cut_at(&wall_with_openings(0), 0.0), (0.0, 0, 0));
     }
 }

@@ -2343,6 +2343,17 @@ describe('Curve.sweep()', () =>
         expect(Math.abs(thread.bbox().max().z - 15.7)).toBeGreaterThan(0.05);
     });
 
+    it('segments sets the facets per turn, on nearly the same solid', () =>
+    {
+        const thread = (segments?: number) =>
+            tooth().sweep(Curve.Helix(5, 15, 3600), true, false, undefined, [0, 0, 1], segments)!;
+        const [full, light] = [thread(), thread(24)];
+        const vertices = (s: typeof full) => s.toBuffer().positions.length;
+        expect(vertices(light)).toBeLessThan(0.5 * vertices(full));
+        expect(light.volume()! / full.volume()!).toBeGreaterThan(0.95);
+        expect(light.volume()! / full.volume()!).toBeLessThan(1);
+    });
+
     it('an open profile gives walls only', () =>
     {
         const wall = Curve.Line([0, 0, 0], [2, 0, 0]).sweep(Curve.Line([0, 0, 0], [0, 0, 3]), true, false)!;

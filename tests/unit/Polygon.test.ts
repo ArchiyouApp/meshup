@@ -131,6 +131,27 @@ describe('Polygon.triangulate()', () =>
 
 describe('Polygon.extrude()', () =>
 {
+    // A solid turned inside out still reports a positive volume, but a boolean takes it for a hole:
+    // two boards that only touched then came back with the whole board as their intersection.
+    it('faces outward with a negative length too', () =>
+    {
+        const outward = (solid: Solid) =>
+        {
+            const p = solid.inner()!.positions();
+            // signed volume over the triangles: negative when the faces point inward
+            return Array.from({ length: p.length / 9 }, (_, i) => p.subarray(i * 9, i * 9 + 9)).reduce((sum, t) =>
+                sum + (t[0] * (t[4] * t[8] - t[5] * t[7])
+                    + t[1] * (t[5] * t[6] - t[3] * t[8])
+                    + t[2] * (t[3] * t[7] - t[4] * t[6])) / 6, 0);
+        };
+
+        const directions: Array<[number, number, number] | undefined> = [undefined, [0, 0, 1], [0, 0, -1], [0, 1, 1]];
+        directions.forEach(direction => [2, -2].forEach(length =>
+        {
+            expect(outward(new Polygon(SQUARE).extrude(length, direction))).toBeGreaterThan(0);
+        }));
+    });
+
     it('returns a Solid', () =>
     {
         const p = new Polygon(SQUARE);

@@ -929,37 +929,36 @@ export class Polygon extends Shape
      * do not overlap, or the boolean fails, the result is an unchanged copy and a warning is
      * emitted. Interior holes on this polygon are dropped.
      *
+     * One shared area comes back as a Polygon, several separate ones as a ShapeCollection with a
+     * Polygon for each: isShapeCollection() tells which.
+     *
      * @param other Closed Curve, Polygon, or ShapeCollection of them (applied in sequence).
      */
     @sceneAdd
-    intersection(other: Curve | Polygon | ShapeCollection<Curve | Polygon>): Polygon
+    intersection(other: Curve | Polygon | ShapeCollection<Curve | Polygon>): Polygon | ShapeCollection<Polygon>
     {
-        return this._copy()._intersection(other);
-    }
-
-    /** Mutating intersection: keeps only the shared area and returns `this`. The pure geometry
-     *  op, used internally - it never touches the scene. */
-    _intersection(other: Curve | Polygon | ShapeCollection<Curve | Polygon>): this
-    {
-        if (ShapeCollection.isShapeCollection(other))
+        const others = (ShapeCollection.isShapeCollection(other)
+                            ? (other as ShapeCollection<Curve | Polygon>).toArray()
+                            : [other]) as Array<Curve | Polygon>;
+        const pieces = others.reduce<Array<Polygon>>((left, o) =>
         {
-            (other as ShapeCollection<Curve | Polygon>).toArray()
-                .forEach(s => this._intersection(s as Curve | Polygon));
-            return this;
-        }
-        if (!(other instanceof Curve) && !(other instanceof Polygon))
-        {
-            throw new Error('Polygon::intersection(): supply a closed Curve, a Polygon, or a ShapeCollection of them.');
-        }
+            if (!(o instanceof Curve) && !(o instanceof Polygon))
+            {
+                throw new Error('Polygon::intersection(): supply a closed Curve, a Polygon, or a ShapeCollection of them.');
+            }
+            const shared = left.map(piece => piece._boundaryBoolean(o, 'intersection'));
+            // nothing shared at all leaves them as they were (a warning was already emitted)
+            return shared.some(s => s) ? shared.flatMap(s => s ?? []) : left;
+        }, [this]);
 
-        const pieces = this._boundaryBoolean(other, 'intersection');
-        if (!pieces) { return this; } // unchanged — a warning was already emitted
-
-        if (pieces.length > 1)
+        // copies of this Polygon, so that they carry its style
+        const results = pieces.map(piece =>
         {
-            console.warn(`Polygon.intersection(): the shapes overlap in ${pieces.length} separate regions; keeping the largest.`);
-        }
-        return this._keepPiece(pieces, false);
+            const result = this._copy();
+            if (piece !== this) { result._polygon = piece.inner(); }
+            return result;
+        });
+        return results.length > 1 ? new ShapeCollection<Polygon>(results) : results[0];
     }
 
     /**
@@ -1212,8 +1211,8 @@ export class Polygon extends Shape
     extrude(length: number, direction?: PointLike): Solid
     {
         const normal = this.normal();
-        const baseDirection = direction ? Vector.from(direction) : normal;
-        const dir = baseDirection.normalize().scale(length);
+        // copy(): normalize() and scale() change the vector itself, and the normal is needed below
+        const dir = (direction ? Vector.from(direction) : normal).copy().normalize().scale(length);
 
         const bottom: Vertex[] = this.vertices().toArray();
         const top: Point[] = bottom.map(p =>
@@ -1239,8 +1238,9 @@ export class Polygon extends Shape
         // faces point inward). Such a mesh still reports a positive volume, but boolean ops
         // treat it as a hole — so `mesh.difference(invertedSolid)` keeps the cutter's interior
         // instead of removing it (breaking cutoffBy/intersection). Reverse every face so the
-        // solid is consistently outward-facing regardless of extrusion direction.
-        const along = baseDirection.normalize().dot(normal.normalize());
+        // solid is consistently outward-facing regardless of extrusion direction or sign.
+        // `dir` and not the direction as given: a negative length turns it around too.
+        const along = dir.dot(normal);
         const oriented = along < 0 ? faces.map(f => [...f].reverse()) : faces;
 
         return Solid.fromPolygons(oriented);
@@ -1303,15 +1303,16 @@ export class Polygon extends Shape
      * @param autoRotate  Turn the profile to face along the path's start first (default true).
      * @param alignToPath Align a copy to the path's start first, e.g. 'center'.
      * @param up          A fixed direction for every frame, such as a helix axis.
+     * @param segments    Facets per full turn of the path (default: the quality profile's).
      */
     @sceneReplace
-    sweep(path: Curve, solid: boolean = true, autoRotate: boolean = true, alignToPath?: string|PointLike, up?: PointLike): Solid | null
+    sweep(path: Curve, solid: boolean = true, autoRotate: boolean = true, alignToPath?: string|PointLike, up?: PointLike, segments?: number): Solid | null
     {
         // Curve.sweep() is @sceneReplace too, but this boundary Curve is a throwaway that was
         // never added to a scene, so nothing gets replaced there — only this Polygon is.
         const profile = this.toCurve();
         this._holeCurves().forEach( hole => profile.addHole(hole));
-        return profile.sweep(path, solid, autoRotate, alignToPath, up);
+        return profile.sweep(path, solid, autoRotate, alignToPath, up, segments);
     }
 
     /** Rotate this polygon so it lies flat on the XY plane (its normal pointing +Z) and drop

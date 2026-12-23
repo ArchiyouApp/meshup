@@ -225,7 +225,7 @@ describe('Solid boolean operations', () =>
         b.translate([2, 2, 2]);
         // non-replacing: the shared volume is a NEW Solid, `a` keeps its own geometry
         const volume = a.volume();
-        const shared = a.intersection(b);
+        const shared = a.intersection(b) as Solid;
         expect(shared).not.toBe(a);
         expect(shared.positions().length).toBeGreaterThan(0);
         expect(shared.volume()).toBeLessThan(volume);

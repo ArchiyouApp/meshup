@@ -30,7 +30,7 @@ describe('Example: Booleans', () =>
     {
         const a = Solid.Cube(40).color('blue');
         const b = Solid.Sphere(18).move(10, 10, 10).color('green');
-        const c = a.copy().intersection(b);
+        const c = a.copy().intersection(b) as Solid;
 
         expect(c.positions().length).toBeGreaterThan(0);
         expect(c.inner().triangleCount()).toBeGreaterThan(0);

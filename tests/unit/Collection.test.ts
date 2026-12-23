@@ -277,7 +277,7 @@ describe('Collection.intersections() / intersection()', () =>
         expect(hits.length).toBeGreaterThan(0);
     });
 
-    it('intersection() returns only the first intersection as a single Curve', () =>
+    it('intersection() returns a single intersection as the Curve itself', () =>
     {
         const col = new Collection<Curve>(Curve.Rect(20, 20, [0, 0, 0]));
         const first = col.intersection(Curve.Rect(20, 20, [10, 10, 0]));
@@ -315,7 +315,16 @@ describe('Collection.intersections() / intersection()', () =>
         expect(a.inner().triangleCount()).toBeGreaterThan(0);
     });
 
-    it('intersection() returns the first Solid volume; empty/null when meshes do not overlap', () =>
+    it('intersection() returns several intersections as a ShapeCollection', () =>
+    {
+        const col = new Collection<Solid>(Solid.Cube(20), Solid.Cube(20).move(100, 0, 0));
+        const shared = col.intersection(Solid.Box(200, 4, 4).move(50, 0, 0)) as Collection<Solid>;
+        expect(shared).toBeInstanceOf(Collection);
+        expect(shared.length).toBe(2);
+        expect(shared.volume()).toBeCloseTo(2 * 20 * 4 * 4, 4);
+    });
+
+    it('intersection() returns a single Solid volume; empty/null when meshes do not overlap', () =>
     {
         const a = Solid.Cube(20);
         const col = new Collection<Solid>(a);
