@@ -10,6 +10,7 @@ import { beforeAll, describe, it, expect } from 'vitest';
 import { initAsync } from '../../src/index';
 import { Solid } from '../../src/Solid';
 import { Curve } from '../../src/Curve';
+import { Polygon } from '../../src/Polygon';
 import { OBbox } from '../../src/OBbox';
 
 beforeAll(async () =>
@@ -335,5 +336,35 @@ describe('OBbox from a planar Curve is the minimum-area box, not the PCA one', (
         expect(OBbox.fromPlanarPoints([[3, 3, 3], [3, 3, 3]]).isPoint()).toBe(true);
         expect(OBbox.fromPlanarPoints([[5, 5, 5]]).isPoint()).toBe(true);
         expect(OBbox.fromPlanarPoints([]).isPoint()).toBe(true);
+    });
+});
+
+describe('Solid.obbox() of a part with a slanted end', () =>
+{
+    const sizes = (m: Solid) => m.obbox().halfExtents().map(e => e * 2);
+    /** A beam of 200 x 50 x 25, its end cut at 45 degrees */
+    const cut = () => new Polygon([[0, 0, 0], [200, 0, 0], [150, 50, 0], [0, 50, 0]]).extrude(25);
+
+    it('is as big as the beam it was cut from', () =>
+    {
+        const [length, width, thickness] = sizes(cut());
+        expect(length).toBeCloseTo(200, 3);
+        expect(width).toBeCloseTo(50, 3);
+        expect(thickness).toBeCloseTo(25, 3);
+    });
+
+    it('is the same however the beam lies', () =>
+    {
+        const [length, width, thickness] = sizes(cut().rotateX(20).rotateZ(35).rotateY(-50));
+        expect(length).toBeCloseTo(200, 3);
+        expect(width).toBeCloseTo(50, 3);
+        expect(thickness).toBeCloseTo(25, 3);
+    });
+
+    it('has its longest axis first, along the beam', () =>
+    {
+        const axis = cut().rotateZ(30).obbox().axes()[0];
+        expect(Math.abs(axis.x)).toBeCloseTo(Math.cos(Math.PI / 6), 5);
+        expect(Math.abs(axis.y)).toBeCloseTo(Math.sin(Math.PI / 6), 5);
     });
 });

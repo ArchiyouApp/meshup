@@ -205,7 +205,64 @@ export class OBbox
         }
 
         if (unique.length === 0) return OBbox.empty()._fromShape(m);
-        return OBbox._onFrame(unique, OBbox._pcaAxes(unique))._fromShape(m);
+
+        const pca = OBbox._onFrame(unique, OBbox._pcaAxes(unique));
+        return OBbox._onFaces(unique, buffer, pca)._fromShape(m);
+    }
+
+    /** The smallest box with a side on one of the largest faces of a mesh, or `pca` when that is
+     *  no bigger. The principal axes follow the spread of the corners: a beam with one end cut at
+     *  an angle got a box that is slightly turned, so wider and longer than the beam. */
+    private static _onFaces(points: Array<Point>, positions: Float64Array | Float32Array | Array<number>, pca: OBbox): OBbox
+    {
+        const CANDIDATES = 3; // the largest faces: a part lies in its box along one of them
+        const size = (box: OBbox) => box._halfExtents.reduce((product, e) => product * e, 8);
+        if (size(pca) <= 0) return pca; // flat: there is no volume to compare
+
+        // The area per direction of the triangles; a face and the one opposite share a direction
+        const areas = new Map<string, { normal: Axis3; area: number }>();
+        for (let i = 0; i + 8 < positions.length; i += 9) // perf: keep as loop
+        {
+            const ax = positions[i + 3] - positions[i], ay = positions[i + 4] - positions[i + 1], az = positions[i + 5] - positions[i + 2];
+            const bx = positions[i + 6] - positions[i], by = positions[i + 7] - positions[i + 1], bz = positions[i + 8] - positions[i + 2];
+            const nx = ay * bz - az * by, ny = az * bx - ax * bz, nz = ax * by - ay * bx;
+            const area = Math.hypot(nx, ny, nz);
+            if (area < 1e-9) continue; // a sliver has no direction
+            const sign = (nx > area * 1e-6 || (Math.abs(nx) <= area * 1e-6 && (ny > area * 1e-6 || (Math.abs(ny) <= area * 1e-6 && nz > 0)))) ? 1 : -1;
+            const normal: Axis3 = [sign * nx / area, sign * ny / area, sign * nz / area];
+            const key = `${Math.round(normal[0] * 1e4)},${Math.round(normal[1] * 1e4)},${Math.round(normal[2] * 1e4)}`;
+            const found = areas.get(key);
+            if (found) { found.area += area; }
+            else { areas.set(key, { normal, area }); }
+        }
+
+        return [...areas.values()]
+            .sort((a, b) => b.area - a.area)
+            .slice(0, CANDIDATES)
+            .reduce((best, { normal: n }) =>
+            {
+                // any two axes in the face: the rectangle around the points decides the direction
+                const side: Axis3 = Math.abs(n[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+                const across = OBbox._cross(n, side);
+                const length = Math.hypot(...across);
+                const u = across.map(c => c / length) as Axis3;
+                const v = OBbox._cross(n, u);
+                const flat = points.map(p => [p.x * u[0] + p.y * u[1] + p.z * u[2], p.x * v[0] + p.y * v[1] + p.z * v[2]] as [number, number]);
+                const dir = OBbox._minAreaRectDir(OBbox._convexHull2(flat));
+                if (!dir) return best;
+
+                const a0 = u.map((c, i) => c * dir[0] + v[i] * dir[1]) as Axis3;
+                const a1 = OBbox._cross(n, a0);
+                const box = OBbox._onFrame(points, [a0, a1, n]);
+                if (size(box) >= size(best) * (1 - 1e-6)) return best;
+
+                // ordered as the principal axes are: the longest first
+                const order = [a0, a1, n]
+                    .map((axis, i) => ({ axis, extent: box._halfExtents[i] }))
+                    .sort((a, b) => b.extent - a.extent)
+                    .map(a => a.axis);
+                return OBbox._onFrame(points, [order[0], order[1], OBbox._cross(order[0], order[1])]);
+            }, pca);
     }
 
     /** Build an OBbox from a tessellated Curve.

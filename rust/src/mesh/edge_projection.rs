@@ -449,11 +449,11 @@ impl<S: Clone + Send + Sync + Debug> Mesh<S> {
             .iter()
             .flat_map(|polygon|
             {
-                // split_polygon() splits the outer ring only: a face with holes (a wall with its
-                // window openings) that the plane runs through goes in as triangles, so the
-                // openings stay open
+                // split_polygon() splits the outer ring only, as one convex piece: a face with holes
+                // (a wall with its window openings) or a notch (a door, open at the bottom) that
+                // the plane runs through goes in as triangles, so the openings stay open
                 let pieces: Vec<crate::polygon::Polygon<S>> =
-                    if polygon.holes.is_empty() || cut_plane.classify_polygon(polygon) != SPANNING
+                    if (polygon.holes.is_empty() && Self::is_convex_ring(polygon)) || cut_plane.classify_polygon(polygon) != SPANNING
                     {
                         vec![polygon.clone()]
                     }
@@ -481,6 +481,26 @@ impl<S: Clone + Send + Sync + Debug> Mesh<S> {
 
         polygons.extend(Self::section_cap(cut, section_normal, section_offset, self.metadata.clone()));
         Mesh::from_polygons(&polygons, self.metadata.clone())
+    }
+
+    /// Does the outer ring of a polygon turn one way only? Corners on a straight side do not count
+    #[cfg(feature = "sketch")]
+    fn is_convex_ring(polygon: &crate::polygon::Polygon<S>) -> bool
+    {
+        let ring = &polygon.vertices;
+        let n = ring.len();
+        if n < 4 { return true; }
+        let normal = polygon.plane.normal();
+        let turns: Vec<Real> = (0..n)
+            .map(|i|
+            {
+                let [a, b, c] = [i, (i + 1) % n, (i + 2) % n].map(|at| ring[at].position);
+                let (before, after) = (b - a, c - b);
+                let scale = before.norm() * after.norm() * normal.norm();
+                if scale > 0.0 { before.cross(&after).dot(&normal) / scale } else { 0.0 }
+            })
+            .collect();
+        !(turns.iter().any(|t| *t > 1e-9) && turns.iter().any(|t| *t < -1e-9))
     }
 
     /// The occluders of a section, each cut back the same way as the mesh itself
@@ -1863,5 +1883,24 @@ mod tests {
             !r.visible_polylines.is_empty(),
             "section should produce visible projected edges of the cube"
         );
+    }
+
+    #[cfg(feature = "sketch")]
+    #[test]
+    fn a_plan_leaves_a_door_open() {
+        // The long faces have a notch, the door: no line may run across it along them. Without
+        // the window: a face with a hole was cut right already
+        let up = Vector3::new(0.0_f64, 0.0, 1.0);
+        let mut wall = crate::mesh::flatten_slice::tests::wall_with_openings(0);
+        wall.polygons.iter_mut().for_each(|p| p.holes.clear());
+        let r = wall.project_edges_section(
+            &up, 1.5, &up, &Point3::new(0.0, 0.0, 0.0), &Vector3::new(0.0, 0.0, -1.0), 15.0, 4, &[],
+        );
+        let across = r.visible_polylines.iter().flat_map(|line| line.windows(2)).filter(|pair| {
+            let middle = (pair[0].x + pair[1].x) / 2.0;
+            (pair[1].x - pair[0].x).abs() > 1e-6 && middle > 1.5 && middle < 2.3
+        }).count();
+        assert_eq!(across, 0, "lines across the door: {:?}", r.visible_polylines);
+        assert!(!r.visible_polylines.is_empty());
     }
 }

@@ -103,3 +103,24 @@ describe('section: nothing on the viewer side of the cut', () =>
         expect(side.toArray().length).toBeGreaterThan(0);
     });
 });
+
+describe('section: a wall with a door in it', () =>
+{
+    it('is open at the door, whatever order its faces come in', () =>
+    {
+        // the order of the corners differs per run of the boolean: this failed about one in five
+        const door = Solid.BoxBetween([1500, -500, -100], [2300, 500, 2000]);
+        const plans = Array.from({ length: 30 }, () =>
+            Solid.BoxBetween([0, 0, 0], [5000, 265, 3000]).subtract(door.copy())._section([0, 0, 1500], [0, 0, 1]));
+
+        plans.forEach(plan =>
+        {
+            // the drawing is centred: the wall runs from x = -2500 to 2500, the door from -1000 to -200
+            const across = segments(plan, 'cut').concat(segments(plan, 'visible'))
+                .filter(([a, b]) => Math.min(a[0], b[0]) < -600 && Math.max(a[0], b[0]) > -600);
+            expect(across).toEqual([]);
+            const lengths = plan.group('cut').toArray().map((c: any) => Math.round(c.length())).sort();
+            expect(lengths).toEqual([3530, 5930]); // around the 1500 and the 2700 piece
+        });
+    });
+});

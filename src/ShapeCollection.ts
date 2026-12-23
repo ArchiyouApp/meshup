@@ -59,6 +59,17 @@ export const ANNOTATIONS_SVG_END = '<!--/annotations-->';
 /** Room left around a dimension for its value text, in page millimeters */
 export const ANNOTATION_MARGIN_MM = 12;
 
+//// FACES THAT TOUCH, IN PROJECTIONS ////
+
+type Vec3 = [number, number, number];
+
+/** A flat convex face: its outward normal and its corners, counter-clockwise around it */
+interface ContactFace { normal: Vec3; points: Array<Vec3> }
+
+const sub3 = (a: Vec3, b: Vec3): Vec3 => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const dot3 = (a: Vec3, b: Vec3): number => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross3 = (a: Vec3, b: Vec3): Vec3 => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+
 /** Minimal interface a shape must satisfy to be held in a ShapeCollection. */
 export interface CollectableShape {
     copy(): this
@@ -2020,6 +2031,77 @@ export class ShapeCollection<S extends CollectableShape = Shape>
         return Solid._flattenProjectionToScreen(iso, planeNormal);
     }
 
+    /** Whether a cuboid lies along the axes: then it is as big as its bbox */
+    private static _fillsBbox(mesh: Solid): boolean
+    {
+        const box = mesh.bbox();
+        if (!box) return false;
+        const size = box.width() * box.depth() * box.height();
+        return Math.abs(size - Math.abs(mesh.volume() ?? 0)) <= size * 1e-6;
+    }
+
+    /** The faces of a cuboid from its triangles: per normal, the corners in order around it */
+    private static _planarFaces(mesh: Solid): Array<ContactFace>
+    {
+        const positions = mesh.inner()?.positions() ?? new Float64Array(0);
+        const triangles = Array.from({ length: Math.floor(positions.length / 9) }, (_, t) =>
+            [0, 3, 6].map(o => Array.from(positions.subarray(t * 9 + o, t * 9 + o + 3)) as Vec3));
+        const byNormal = triangles.reduce((faces, [p, q, r]) =>
+        {
+            const cross = cross3(sub3(q, p), sub3(r, p));
+            const length = Math.hypot(...cross);
+            if (length < 1e-9) return faces; // a sliver has no normal
+            const normal = cross.map(v => v / length) as Vec3;
+            const key = normal.map(v => Math.round(v * 1e4) + 0).join();
+            const face = faces.get(key) ?? { normal, points: [] as Array<Vec3> };
+            face.points.push(p, q, r);
+            return faces.set(key, face);
+        }, new Map<string, ContactFace>());
+
+        return [...byNormal.values()].map(({ normal, points }) =>
+        {
+            const unique = [...new Map(points.map(p => [p.map(v => Math.round(v * 1e4) + 0).join(), p])).values()];
+            const centre = unique.reduce((sum, p) => sum.map((v, i) => v + p[i] / unique.length) as Vec3, [0, 0, 0] as Vec3);
+            const u = sub3(unique[0], centre);
+            const v = cross3(normal, u);
+            const angle = (p: Vec3) => { const d = sub3(p, centre); return Math.atan2(dot3(d, v), dot3(d, u)); };
+            return { normal, points: unique.sort((a, b) => angle(a) - angle(b)) };
+        });
+    }
+
+    /** The outline of where two faces lie against each other, or null when they do not: `a` cut
+     *  off along each side of `b` */
+    private static _contactOutline(a: ContactFace, b: ContactFace, tolerance: number): Array<Vec3> | null
+    {
+        if (dot3(a.normal, b.normal) > -1 + 1e-6) return null;
+        if (Math.abs(dot3(sub3(a.points[0], b.points[0]), b.normal)) > tolerance) return null;
+
+        const outline = b.points.reduce((polygon, from, i) =>
+        {
+            const side = sub3(b.points[(i + 1) % b.points.length], from);
+            const length = Math.hypot(...side);
+            const inward = cross3(b.normal, side).map(v => v / length) as Vec3;
+            const depth = polygon.map(p => dot3(sub3(p, from), inward));
+            return polygon.flatMap((p, j) =>
+            {
+                const k = (j + 1) % polygon.length;
+                const at = depth[j] / (depth[j] - depth[k]);
+                const crossing = (depth[j] > 0) !== (depth[k] > 0)
+                    ? [p.map((v, n) => v + (polygon[k][n] - v) * at) as Vec3]
+                    : [];
+                return depth[j] > 0 ? [p, ...crossing] : crossing;
+            });
+        }, a.points)
+            .filter((p, i, all) => Math.hypot(...sub3(p, all[(i + 1) % all.length])) > tolerance);
+        if (outline.length < 3) return null;
+
+        // a contact along an edge or in a corner is no face: it has no width
+        const area = Math.hypot(...outline.slice(1, -1).reduce((sum, p, i) =>
+            cross3(sub3(p, outline[0]), sub3(outline[i + 2], outline[0])).map((v, n) => v + sum[n]) as Vec3, [0, 0, 0] as Vec3)) / 2;
+        const longest = Math.max(...outline.map((p, i) => Math.hypot(...sub3(outline[(i + 1) % outline.length], p))));
+        return area > longest * tolerance ? outline : null;
+    }
+
     /** The merged-solid projection of `meshes`, hidden by `occluders` too, plus the outlines
      *  of the faces where cuboids in it touch. UNFLATTENED and unstyled: the caller combines
      *  the groups, then flattens once (flattening recentres on the origin). */
@@ -2054,6 +2136,15 @@ export class ShapeCollection<S extends CollectableShape = Shape>
         const sourceShift = (globalThis as any).__ISO_SHIFT__ ?? 1;
         const faceShift = viewDir.copy().scale(Math.max(TOLERANCE * 100, sourceShift)).toArray();
         const contactOutlines: Array<Array<[number, number, number]>> = [];
+        // A cuboid that fills its bbox lies along the axes, so its bbox has its faces. The faces
+        // of one that is turned are read from its triangles (once per mesh, and only if it touches)
+        const alongAxes = meshes.map((mesh, i) => isCube[i] && ShapeCollection._fillsBbox(mesh));
+        const turnedFaces = new Map<number, Array<ContactFace>>();
+        const facesOf = (i: number): Array<ContactFace> =>
+        {
+            if (!turnedFaces.has(i)) { turnedFaces.set(i, ShapeCollection._planarFaces(meshes[i])); }
+            return turnedFaces.get(i)!;
+        };
 
         const contactPoint = (
             touchAxis: 'x'|'y'|'z',
@@ -2082,6 +2173,18 @@ export class ShapeCollection<S extends CollectableShape = Shape>
                 const b = bboxes[otherIndex];
                 if (!b || !isCube[otherIndex]) return;
                 if (a.distance(b) > TOL) return;
+
+                if (!alongAxes[index] || !alongAxes[otherIndex])
+                {
+                    facesOf(index).forEach(faceA => facesOf(otherIndex).forEach(faceB =>
+                    {
+                        const outline = ShapeCollection._contactOutline(faceA, faceB, TOL);
+                        if (!outline) return;
+                        contactOutlines.push([...outline, outline[0]].map(p =>
+                            [p[0] + faceShift[0], p[1] + faceShift[1], p[2] + faceShift[2]] as [number, number, number]));
+                    }));
+                    return;
+                }
 
                 let touchAxis: 'x'|'y'|'z'|null = null;
                 let touchPlane = 0;

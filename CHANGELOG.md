@@ -134,6 +134,20 @@ versions may contain breaking changes.
 
 ### Fixed
 
+- **`Polygon.extrude()` with a negative length gave a solid turned inside out.** Its volume was
+  right, but a boolean took it for a hole: the intersection with a part that only touched it was
+  that whole part.
+- **`Solid.obbox()` fits a part with a slanted end.** Its axes followed the spread of the corners,
+  so a beam cut at an angle got a turned box that was too wide and too long (56 x 202 instead of
+  50 x 200). It now also tries a box on the largest faces and takes the smallest.
+- **A plan cuts doors and windows out of walls, every time.** A slice paired the points where the
+  plane crosses a face in the order of its corners and split faces as if they were convex. In a
+  wall with a door in it that gave, now and then, the outline of the whole wall with lines across
+  the door. The crossings are now sorted along the cut, holes included, and an outline stays
+  closed when the plane runs along a sill.
+- **Projections: the seam between two sloped cuboids is drawn where they touch.** It was the outline
+  of their bboxes, so boards in a sloped seat got lines outside the boards.
+
 - **The published types resolve the kernel's types.** The declarations in `dist/` import
   `./wasm/meshup.js`, and `dist/wasm/meshup.d.ts` was never shipped, so a consumer
   type-checking with `skipLibCheck: false` got "Cannot find module './wasm/meshup.js'" from

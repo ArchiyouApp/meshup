@@ -1195,8 +1195,8 @@ export class Polygon extends Shape
     extrude(length: number, direction?: PointLike): Solid
     {
         const normal = this.normal();
-        const baseDirection = direction ? Vector.from(direction) : normal;
-        const dir = baseDirection.normalize().scale(length);
+        // copy(): normalize() and scale() change the vector itself, and the normal is needed below
+        const dir = (direction ? Vector.from(direction) : normal).copy().normalize().scale(length);
 
         const bottom: Vertex[] = this.vertices().toArray();
         const top: Point[] = bottom.map(p =>
@@ -1222,8 +1222,9 @@ export class Polygon extends Shape
         // faces point inward). Such a mesh still reports a positive volume, but boolean ops
         // treat it as a hole — so `mesh.difference(invertedSolid)` keeps the cutter's interior
         // instead of removing it (breaking cutoffBy/intersection). Reverse every face so the
-        // solid is consistently outward-facing regardless of extrusion direction.
-        const along = baseDirection.normalize().dot(normal.normalize());
+        // solid is consistently outward-facing regardless of extrusion direction or sign.
+        // `dir` and not the direction as given: a negative length turns it around too.
+        const along = dir.dot(normal);
         const oriented = along < 0 ? faces.map(f => [...f].reverse()) : faces;
 
         return Solid.fromPolygons(oriented);
