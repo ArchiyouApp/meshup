@@ -797,6 +797,20 @@ fn test_csg_subdivide_triangles() {
     assert_eq!(subdiv.polygons.len(), 6 * 8);
 }
 
+/// A move leaves the normals as they are, also along them (it turned them around once).
+#[test]
+fn test_translate_keeps_normals() {
+    let c: Mesh<()> = Mesh::cube(2.0, None);
+    for (x, y, z) in [(0.0, 0.0, 5.0), (0.0, 0.0, -5.0), (3.0, -4.0, 5.0)] {
+        let moved = c.translate(x, y, z);
+        for (before, after) in c.polygons.iter().zip(&moved.polygons) {
+            for (a, b) in before.vertices.iter().zip(&after.vertices) {
+                assert!((a.normal - b.normal).norm() < tolerance());
+            }
+        }
+    }
+}
+
 #[test]
 fn test_csg_renormalize() {
     let mut cube: Mesh<()> = Mesh::cube(2.0, None);

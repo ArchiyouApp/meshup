@@ -34,6 +34,8 @@ import { Selector } from './Selector';
 import { TOLERANCE, EDGE_PROJECTION_DEFAULTS, EDGE_PROJECTION_LIMITS,
     ISOMETRY_HLR_STRATEGY_DEFAULT, ISOMETRY_CAM_DEFAULT, BASE_PLANE_NAME_TO_PLANE } from './constants';
 import { getQuality } from './quality';
+import { alignShapeByPoints } from './alignByPoints';
+import type { AlignPoints } from './alignByPoints';
 
 /** A kernel mesh from planar faces of (N >= 3) vertices, built in ONE call across the WASM
  *  boundary (MeshJs.fromFlatPolygons); every face gets the flat normal of its own plane.
@@ -824,19 +826,11 @@ export class Solid extends Shape
         }
         else
         {
-            const a = rad(angle);
-            const axVec = Point.from(axis).toVector().normalize();
-            const cos = Math.cos(a), sin = Math.sin(a), t = 1 - cos;
-            const { x: ux, y: uy, z: uz } = axVec;
-            const R20 = t * ux * uz - sin * uy;
-            const R21 = t * uy * uz + sin * ux;
-            const R22 = t * uz * uz + cos;
-            const R10 = t * ux * uy + sin * uz;
-            const R00 = t * ux * ux + cos;
-            const ay2 = Math.asin(Math.max(-1, Math.min(1, -R20)));
-            const ax2 = Math.atan2(R21, R22);
-            const az2 = Math.atan2(R10, R00);
-            this._mesh = this.inner()?.rotate(deg(ax2), deg(ay2), deg(az2));
+            // As a quaternion: by way of angles around x, y and z it was wrong at a quarter turn
+            // around y, where those angles cannot be told apart
+            const half = rad(angle) / 2, sin = Math.sin(half);
+            const u = Point.from(axis).toVector().normalize();
+            this._mesh = this.inner()?.rotateQuaternion(Math.cos(half), u.x * sin, u.y * sin, u.z * sin);
         }
         return this;
     }
@@ -912,143 +906,19 @@ export class Solid extends Shape
         );
     }
 
-    /** Align this Solid by mapping 3 source points onto 3 target points.
+    /** Move and turn this Solid so points on it go to other points.
      *
-     *  - **withScale:** if true, apply a uniform scale (centered at q1) so edge lengths match.
+     *  The first point lands on the first target, the second on the line to the second. With two
+     *  points world Z stays as upright as it can; a third fixes the turn around that line.
      *
-     *  @param sourcePoints - 2 or 3 reference points on the mesh (current space)
+     *  @param sourcePoints - 2 or 3 reference points on the shape (current space)
      *  @param targetPoints - 2 or 3 corresponding destination points
-     *  @param withScale    - optionally scale uniformly to match first-edge length
+     *  @param withScale    - also scale uniformly, so the second point lands too
      */
-    alignByPoints(
-        sourcePoints: [PointLike, PointLike] | [PointLike, PointLike, PointLike],
-        targetPoints: [PointLike, PointLike] | [PointLike, PointLike, PointLike],
-        withScale = false
-    ): this
+    alignByPoints(sourcePoints: AlignPoints, targetPoints: AlignPoints, withScale = false): this
     {
-        if( !Array.isArray(sourcePoints) || sourcePoints.length < 2 || sourcePoints.length > 3 || !sourcePoints.every(p => isPointLike(p)) )
-        {
-            throw new Error('Solid.alignByPoints(): sourcePoints must be an array of 2 or 3 PointLike objects');
-        }
-
-        if (sourcePoints.length !== targetPoints.length)
-        {
-            throw new Error('Solid.alignByPoints(): sourcePoints and targetPoints must have the same length.');
-        }
-
-        const p1 = Vector.from(sourcePoints[0]);
-        const p2 = Vector.from(sourcePoints[1]);
-        const q1 = Vector.from(targetPoints[0]);
-        const q2 = Vector.from(targetPoints[1]);
-
-        /* Align by two points: This is underconstrained, but we keep the same up direction
-             (world z) to avoid unexpected twisting. */
-        if(sourcePoints.length === 2)
-        {
-            // NOTE: Vector math mutates in place, so always work on copies here
-            // Step 1: translate so p1 → q1
-            this.translate(q1.copy().subtract(p1));
-
-            // Step 2: optional uniform scale (before rotation, centered at q1)
-            if (withScale)
-            {
-                const srcLen = p2.copy().subtract(p1).length();
-                const tgtLen = q2.copy().subtract(q1).length();
-
-                if (srcLen > TOLERANCE)
-                {
-                    this.scale(tgtLen / srcLen, q1.toPoint());
-                }
-            }
-            // Step 3: rotate around q1 to align p2 → q2, keeping world z as up
-            const srcDir = p2.copy().subtract(p1).normalize();
-            const tgtDir = q2.copy().subtract(q1).normalize();
-            this.rotateSwing(srcDir, tgtDir, [0,0,1]);
-
-            return this;
-        }
-
-        else 
-        {
-
-            // Three point alignment
-
-            // NOTE: Vector math mutates in place, so always work on copies here
-            // Step 1: translate so p1 → q1
-            this.translate(q1.copy().subtract(p1));
-
-            // Edge vectors (source and target)
-            const srcEdge = p2.copy().subtract(p1);
-            const tgtEdge = q2.copy().subtract(q1);
-
-            // Step 2: optional uniform scale (before rotation, centered at q1)
-            let scaleFactor = 1;
-            if (withScale)
-            {
-                const srcLen = srcEdge.length();
-                const tgtLen = tgtEdge.length();
-                if (srcLen > 1e-10)
-                {
-                    scaleFactor = tgtLen / srcLen;
-                    this.scale(scaleFactor, q1.toPoint());
-                }
-            }
-
-            /* Step 3: rotate around q1 to align srcEdge → tgtEdge
-                NOTE: rotateQuaternion() re-centers the Solid on its own bbox center, so wrapping it
-                in translate(-q1)/translate(q1) does not pivot around q1. Feed the same rotation to
-                rotateAround() instead, which does rotate about a real pivot. */
-            const R1 = srcEdge.copy().rotationBetween(tgtEdge);
-            const sinHalf1 = Math.sqrt(Math.max(0, 1 - R1.w * R1.w));
-            if (sinHalf1 > 1e-10)
-            {
-                const angle1 = 2 * Math.acos(Math.max(-1, Math.min(1, R1.w)));
-                this.rotateAround(deg(angle1), [R1.x / sinHalf1, R1.y / sinHalf1, R1.z / sinHalf1], q1.toPoint());
-            }
-
-            // Step 4: twist around the now-aligned edge axis to place p3 → q3
-            const p3 = Vector.from(sourcePoints[2]);
-            const q3 = Vector.from(targetPoints[2]!); // we know this exists because of the earlier length check
-
-            // Where p3 ended up after translate + scale + R1 (relative to q1):
-            const rel = p3.copy().subtract(p1)
-                            .scale(scaleFactor)
-                            .rotateQuaternion(R1.w, R1.x, R1.y, R1.z);
-
-            // Where q3 sits relative to q1:
-            const goal = q3.copy().subtract(q1);
-
-            // Twist axis = the aligned first edge (unit)
-            const axLen = tgtEdge.length();
-            if (axLen > 1e-10)
-            {
-                const axis = tgtEdge.copy().scale(1 / axLen);
-
-                // Project both vectors onto the plane perpendicular to axis
-                // Use axis.copy() so axis is not mutated before crossVec.dot(axis)
-                const d1 = rel.dot(axis);
-                const d2 = goal.dot(axis);
-                const u1 = rel.subtract(axis.copy().scale(d1));
-                const u2 = goal.subtract(axis.copy().scale(d2));
-
-                const len1 = u1.length(), len2 = u2.length();
-                if (len1 > 1e-10 && len2 > 1e-10)
-                {
-                    const cosA = Math.max(-1, Math.min(1, u1.dot(u2) / (len1 * len2)));
-                    const crossVec = u1.cross(u2);
-                    const sinA = crossVec.dot(axis) / (len1 * len2);
-                    const angle = Math.atan2(sinA, cosA);
-
-                    if (Math.abs(angle) > 1e-10)
-                    {
-                        // pivot around q1 (see the note at step 3)
-                        this.rotateAround(deg(angle), [axis.x, axis.y, axis.z], q1.toPoint());
-                    }
-                }
-            }
-
-            return this;
-        }
+        alignShapeByPoints(this, sourcePoints, targetPoints, withScale);
+        return this;
     }
 
     /** Scale Solid with a uniform factor or per-axis [sx, sy, sz] around an origin point (default: center of this Solid) */

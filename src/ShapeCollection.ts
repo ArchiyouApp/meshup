@@ -32,6 +32,8 @@ import { GLTFBuilder } from './GLTFBuilder';
 
 import { TOLERANCE, ISOMETRY_HLR_STRATEGY_DEFAULT, ISOMETRY_CAM_DEFAULT, EDGE_PROJECTION_DEFAULTS } from './constants';
 import { gridCounts, moveUntilTouching } from './utils';
+import { alignShapeByPoints } from './alignByPoints';
+import type { AlignPoints } from './alignByPoints';
 
 /** A Shape that SVG can draw as a FACE: a Solid or a Polygon lying on a plane parallel to XY.
  *
@@ -871,6 +873,25 @@ export class ShapeCollection<S extends CollectableShape = Shape>
         // defaults differ: rotate() is origin-based, rotateAround() is centre-based).
         const p = this._groupOrigin(pivot);
         this._shapes.forEach(shape => shape.rotateAround?.(angleDeg, axis, p));
+        return this;
+    }
+
+    /** Move and turn this collection, as one, so points on it go to other points.
+     *
+     *  The first point lands on the first target, the second on the line to the second. With two
+     *  points world Z stays as upright as it can; a third fixes the turn around that line.
+     *
+     *  @param sourcePoints - 2 or 3 reference points on the shape (current space)
+     *  @param targetPoints - 2 or 3 corresponding destination points
+     *  @param withScale    - also scale uniformly, so the second point lands too
+     *
+     *  @example
+     *  table = collection(box(100, 60, 5), box(5, 5, 70).moveZ(-37))
+     *  table.alignByPoints([[0, 0, 0], [50, 0, 0]], [[200, 0, 0], [200, 50, 0]])
+     */
+    alignByPoints(sourcePoints: AlignPoints, targetPoints: AlignPoints, withScale = false): this
+    {
+        this._shapes.forEach(shape => alignShapeByPoints(shape as any, sourcePoints, targetPoints, withScale));
         return this;
     }
 

@@ -28,6 +28,8 @@ import { Style } from './Style';
 import { rad, shortestArcAxisAngle, primaryOrthoXYAngle, gridCounts, rowFillOffsets } from "./utils";
 import { GLTFBuilder } from './GLTFBuilder';
 import { Selector } from './Selector';
+import { alignShapeByPoints } from './alignByPoints';
+import type { AlignPoints } from './alignByPoints';
 
 
 /** Chord tolerance used when locating perpendicular feet.
@@ -1920,109 +1922,18 @@ export class Curve extends Shape
     }
     
 
-    /** Align this Curve by mapping 3 source points onto 3 target points.
+    /** Move and turn this Curve so points on it go to other points.
      *
-     *  - **withScale:** if true, apply a uniform scale (centered at q1) so edge lengths match.
+     *  The first point lands on the first target, the second on the line to the second. With two
+     *  points world Z stays as upright as it can; a third fixes the turn around that line.
      *
-     *  @param sourcePoints - 3 reference points on the curve (current space)
-     *  @param targetPoints - 3 corresponding destination points
-     *  @param withScale    - optionally scale uniformly to match first-edge length
+     *  @param sourcePoints - 2 or 3 reference points on the shape (current space)
+     *  @param targetPoints - 2 or 3 corresponding destination points
+     *  @param withScale    - also scale uniformly, so the second point lands too
      */
-    alignByPoints(
-        sourcePoints: [PointLike, PointLike, PointLike],
-        targetPoints: [PointLike, PointLike, PointLike],
-        withScale = false
-    ): this
+    alignByPoints(sourcePoints: AlignPoints, targetPoints: AlignPoints, withScale = false): this
     {
-        if(sourcePoints.length < 3 || targetPoints.length < 3)
-        {
-            throw new Error('Curve.alignPoints(): sourcePoints and targetPoints must have at least 3 points for fully defined alignment.');
-        }
-
-        if (sourcePoints.length !== targetPoints.length)
-        {
-            throw new Error('Curve.alignPoints(): sourcePoints and targetPoints must have the same length.');
-        }
-
-        const p1 = Point.from(sourcePoints[0]);
-        const p2 = Point.from(sourcePoints[1]);
-        const q1 = Point.from(targetPoints[0]);
-        const q2 = Point.from(targetPoints[1]);
-
-        // Step 1: translate so p1 → q1 ---
-        this.translate([q1.x - p1.x, q1.y - p1.y, q1.z - p1.z]);
-
-        // Edge vectors (source and target)
-        const srcEdge = Vector.from(p2.x - p1.x, p2.y - p1.y, p2.z - p1.z);
-        const tgtEdge = Vector.from(q2.x - q1.x, q2.y - q1.y, q2.z - q1.z);
-
-        // Step 2: optional uniform scale (before rotation, centered at q1) ---
-        let scaleFactor = 1;
-        if (withScale)
-        {
-            const srcLen = srcEdge.length();
-            const tgtLen = tgtEdge.length();
-            if (srcLen > 1e-10)
-            {
-                scaleFactor = tgtLen / srcLen;
-                this.scale(scaleFactor, q1);
-            }
-        }
-
-        // Step 3: rotate around q1 to align srcEdge → tgtEdge ---
-        const R1 = srcEdge.rotationBetween(tgtEdge);
-        this.translate([-q1.x, -q1.y, -q1.z]);
-        this.rotateQuaternion(R1.w, R1.x, R1.y, R1.z);
-        this.translate([q1.x, q1.y, q1.z]);
-
-        // Step 4: twist around the now-aligned edge axis ---
-        if (sourcePoints.length === 3)
-        {
-            const p3 = Point.from((sourcePoints as [PointLike, PointLike, PointLike])[2]);
-            const q3 = Point.from((targetPoints as [PointLike, PointLike, PointLike])[2]);
-
-            // Where p3 ended up after translate + scale + R1 (relative to q1):
-            const rel = Vector.from(p3.x - p1.x, p3.y - p1.y, p3.z - p1.z)
-                            .scale(scaleFactor)
-                            .rotateQuaternion(R1.w, R1.x, R1.y, R1.z);
-
-            // Where q3 sits relative to q1:
-            const goal = Vector.from(q3.x - q1.x, q3.y - q1.y, q3.z - q1.z);
-
-            // Twist axis = the aligned first edge (unit)
-            const axLen = tgtEdge.length();
-            if (axLen > 1e-10)
-            {
-                const axis = tgtEdge.copy().scale(1 / axLen);
-
-                // Project both vectors onto the plane perpendicular to axis
-                // Use copies so axis is not mutated (dot products can be 0, zeroing axis in-place)
-                const d1 = rel.dot(axis);
-                const d2 = goal.dot(axis);
-                const u1 = rel.subtract(axis.copy().scale(d1));
-                const u2 = goal.subtract(axis.copy().scale(d2));
-
-                const len1 = u1.length(), len2 = u2.length();
-                if (len1 > 1e-10 && len2 > 1e-10)
-                {
-                    // Signed angle from u1 → u2 around axis
-                    const cosA = Math.max(-1, Math.min(1, u1.dot(u2) / (len1 * len2)));
-                    // sin component: (u1 × u2) · axis / (|u1| |u2|)
-                    const crossVec = u1.cross(u2);
-                    const sinA = crossVec.dot(axis) / (len1 * len2);
-                    const angle = Math.atan2(sinA, cosA);
-
-                    if (Math.abs(angle) > 1e-10)
-                    {
-                        const half = angle / 2;
-                        const sh = Math.sin(half);
-                        this.translate([-q1.x, -q1.y, -q1.z]);
-                        this.rotateQuaternion(Math.cos(half), axis.x * sh, axis.y * sh, axis.z * sh);
-                        this.translate([q1.x, q1.y, q1.z]);
-                    }
-                }
-            }
-        }
+        alignShapeByPoints(this, sourcePoints, targetPoints, withScale);
         return this;
     }
 

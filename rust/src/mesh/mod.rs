@@ -26,7 +26,7 @@ use crate::sketch::Sketch;
 use crate::csg::CSG;
 use geo::{CoordsIter, Geometry, Polygon as GeoPolygon};
 use nalgebra::{
-    Isometry3, Matrix4, Point3, Quaternion, Unit, Vector3, partial_max, partial_min,
+    Isometry3, Matrix3, Matrix4, Point3, Quaternion, Unit, Vector3, partial_max, partial_min,
 };
 use std::{
     cmp::PartialEq,
@@ -1223,14 +1223,18 @@ impl<S: Clone + Send + Sync + Debug> CSG for Mesh<S>
     ///
     /// The polygon z-coordinates and normal vectors are fully transformed in 3D
     fn transform(&self, mat: &Matrix4<Real>) -> Mesh<S> {
-        // Compute inverse transpose for normal transformation
-        let mat_inv_transpose = match mat.try_inverse() {
+        // Normals go by the inverse transpose of the linear part alone: a translation leaves them
+        // as they are. Not the 4x4 one with transform_vector(): that divides by the matrix's bottom
+        // row, which there holds the translation, so moving a solid along a face's normal turned
+        // that normal around.
+        let linear = mat.fixed_view::<3, 3>(0, 0).into_owned();
+        let normal_matrix = match linear.try_inverse() {
             Some(inv) => inv.transpose(),
             None => {
                 eprintln!(
                     "Warning: Transformation matrix is not invertible, using identity for normals"
                 );
-                Matrix4::identity()
+                Matrix3::identity()
             },
         };
 
@@ -1251,7 +1255,7 @@ impl<S: Clone + Send + Sync + Debug> CSG for Mesh<S>
                 }
 
                 // Transform normal using inverse transpose rule
-                vert.normal = mat_inv_transpose.transform_vector(&vert.normal).normalize();
+                vert.normal = (normal_matrix * vert.normal).normalize();
             }
 
             // Reconstruct plane from transformed vertices for consistency

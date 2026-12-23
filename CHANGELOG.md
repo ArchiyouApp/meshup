@@ -134,6 +134,14 @@ versions may contain breaking changes.
 
 ### Fixed
 
+- **The normals of a moved solid.** A move along a face's normal could turn that normal around, so
+  the flat end of a cylinder or the top of a drilled beam was drawn dark. The shape itself was right.
+- **A projection comes in the same pieces every time.** The same drawing came as 5, 6 or 7 lines,
+  depending on what had been made before it. The lines themselves were the same.
+- **`Solid.rotate()` about a free axis** was wrong at a quarter turn around y.
+- **`alignByPoints()`** with two points turned a solid about its own center, so the first point did
+  not land. It now turns about that point. Curves take two points too, and `Polygon` and
+  `ShapeCollection` have it.
 - **The published types resolve the kernel's types.** The declarations in `dist/` import
   `./wasm/meshup.js`, and `dist/wasm/meshup.d.ts` was never shipped, so a consumer
   type-checking with `skipLibCheck: false` got "Cannot find module './wasm/meshup.js'" from

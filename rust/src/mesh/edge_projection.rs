@@ -106,7 +106,7 @@
 use parry3d_f64::bounding_volume::Aabb;
 
 use crate::csg::CSG;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::Debug;
 
 use nalgebra::{Matrix4, Point3, Vector3};
@@ -882,8 +882,10 @@ fn vkey(p: &Point3<Real>) -> (i64, i64, i64) {
 /// `should_keep_edge` can classify silhouette / feature / back-facing edges.
 pub(crate) fn extract_edges<S: Clone + Debug + Send + Sync>(
     mesh: &Mesh<S>,
-) -> HashMap<EdgeKey, EdgeRecord> {
-    let mut edges: HashMap<EdgeKey, EdgeRecord> = HashMap::new();
+) -> BTreeMap<EdgeKey, EdgeRecord> {
+    // Ordered: the order of a HashMap differs with where things lie in memory, and the walks that
+    // string edges together follow it. One drawing then came in 5, 6 or 7 pieces.
+    let mut edges: BTreeMap<EdgeKey, EdgeRecord> = BTreeMap::new();
 
     for poly in &mesh.polygons {
         // Use the polygon's own plane normal (already computed and normalised).
@@ -979,12 +981,12 @@ fn normal_sig(face_normals: &[Vector3<Real>]) -> NormalSig {
 /// several collinear segments by the BSP planes of the operand mesh.  This function
 /// stitches them back together so each logical edge appears as one `EdgeRecord`.
 pub(crate) fn merge_collinear_edges(
-    edges: HashMap<EdgeKey, EdgeRecord>,
-) -> HashMap<EdgeKey, EdgeRecord> {
+    edges: BTreeMap<EdgeKey, EdgeRecord>,
+) -> BTreeMap<EdgeKey, EdgeRecord> {
     // ── 1. Group edges by (direction, normal_signature) ───────────────────
     // key: (dir_key, normal_sig)
     type GroupKey = ((i64, i64, i64), NormalSig);
-    let mut groups: HashMap<GroupKey, Vec<EdgeRecord>> = HashMap::new();
+    let mut groups: BTreeMap<GroupKey, Vec<EdgeRecord>> = BTreeMap::new();
 
     for (_, rec) in edges {
         let dir = rec.v1 - rec.v0;
@@ -993,7 +995,7 @@ pub(crate) fn merge_collinear_edges(
         groups.entry((dk, ns)).or_default().push(rec);
     }
 
-    let mut result: HashMap<EdgeKey, EdgeRecord> = HashMap::new();
+    let mut result: BTreeMap<EdgeKey, EdgeRecord> = BTreeMap::new();
 
     for ((dk, _ns), group) in groups {
         if dk == (0, 0, 0) {

@@ -22,6 +22,8 @@ import { PolygonJs, VertexJs } from './wasm/meshup';
 import { Style } from './Style';
 import { uuid } from './utils';
 import { sceneAdd, sceneReplace, sceneUpdate, sceneCarry } from './sceneDecorators';
+import { alignShapeByPoints } from './alignByPoints';
+import type { AlignPoints } from './alignByPoints';
 
 /** Build a PolygonJs from vertices that were made from bare positions.
  *
@@ -230,6 +232,21 @@ export class Polygon extends Shape
         this.translate(-p.x, -p.y, -p.z);
         this.rotate(angleDeg, axis);
         this.translate(p.x, p.y, p.z);
+        return this;
+    }
+
+    /** Move and turn this Polygon so points on it go to other points.
+     *
+     *  The first point lands on the first target, the second on the line to the second. With two
+     *  points world Z stays as upright as it can; a third fixes the turn around that line.
+     *
+     *  @param sourcePoints - 2 or 3 reference points on the shape (current space)
+     *  @param targetPoints - 2 or 3 corresponding destination points
+     *  @param withScale    - also scale uniformly, so the second point lands too
+     */
+    alignByPoints(sourcePoints: AlignPoints, targetPoints: AlignPoints, withScale = false): this
+    {
+        alignShapeByPoints(this, sourcePoints, targetPoints, withScale);
         return this;
     }
 
