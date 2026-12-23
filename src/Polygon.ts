@@ -1286,15 +1286,16 @@ export class Polygon extends Shape
      * @param autoRotate  Turn the profile to face along the path's start first (default true).
      * @param alignToPath Align a copy to the path's start first, e.g. 'center'.
      * @param up          A fixed direction for every frame, such as a helix axis.
+     * @param segments    Facets per full turn of the path (default: the quality profile's).
      */
     @sceneReplace
-    sweep(path: Curve, solid: boolean = true, autoRotate: boolean = true, alignToPath?: string|PointLike, up?: PointLike): Solid | null
+    sweep(path: Curve, solid: boolean = true, autoRotate: boolean = true, alignToPath?: string|PointLike, up?: PointLike, segments?: number): Solid | null
     {
         // Curve.sweep() is @sceneReplace too, but this boundary Curve is a throwaway that was
         // never added to a scene, so nothing gets replaced there — only this Polygon is.
         const profile = this.toCurve();
         this._holeCurves().forEach( hole => profile.addHole(hole));
-        return profile.sweep(path, solid, autoRotate, alignToPath, up);
+        return profile.sweep(path, solid, autoRotate, alignToPath, up, segments);
     }
 
     /** Rotate this polygon so it lies flat on the XY plane (its normal pointing +Z) and drop

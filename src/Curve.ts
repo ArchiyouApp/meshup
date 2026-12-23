@@ -4393,9 +4393,12 @@ export class Curve extends Shape
      *  @param up          A fixed direction every frame is built from. Give the axis of a helix
      *                     path to keep a thread profile in its axial plane; left out, the frame
      *                     follows the path turning as little as possible.
+     *  @param segments    Facets per full turn of the path (default: the quality profile's), as
+     *                     the one of revolve(). A long thread is much lighter with 24. The brep
+     *                     kernel sweeps along the exact path and has no use for it.
      *  @returns A new Solid, or null on invalid input. */
     @sceneReplace
-    sweep(path: Curve, solid: boolean = true, autoRotate: boolean = true, alignToPath?: string|PointLike, up?: PointLike): Solid | null
+    sweep(path: Curve, solid: boolean = true, autoRotate: boolean = true, alignToPath?: string|PointLike, up?: PointLike, segments?: number): Solid | null
     {
         if (!(path instanceof Curve))
         {
@@ -4404,8 +4407,12 @@ export class Curve extends Shape
         if (!this._curve) { return null; }
         const profile = alignToPath ? this.copy().align(path.start(), alignToPath) : this;
         const points = (c: Curve) => c.tessellate().map(p => p.toArray());
+        // how far the middle of a chord is off its arc, as a part of the radius: what tessellate() takes
+        const route = (segments && segments >= 3)
+            ? Curve.Polyline(path.tessellate(1 - Math.cos(Math.PI / segments)))
+            : path;
         const mesh = getCsgrs().sweepProfileOnCurve([points(profile), ...profile.holes().map(points)], profile.isClosed(),
-                        path.inner(), Float64Array.from(up ? Vector.from(up).toArray() : []), solid, autoRotate);
+                        route.inner(), Float64Array.from(up ? Vector.from(up).toArray() : []), solid, autoRotate);
         return Solid.from(mesh);
     }
 

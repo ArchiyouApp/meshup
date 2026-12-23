@@ -8,6 +8,9 @@ versions may contain breaking changes.
 
 ### Added
 
+- **`Curve/Polygon.sweep(…, segments)`: facets per full turn of the path**, as `revolve()` has.
+  A screw thread of 24 facets a turn is a third of the size of one at the default quality.
+
 - **`isShapeCollection()` on a single shape** (false). Only a collection had it, so asking it of
   the result of `intersection()` or `difference()` threw when that result was one shape.
 
