@@ -4,7 +4,7 @@
  *   - Vertex.extrude() — the first link of vertex → line → face → solid
  */
 import { beforeAll, describe, it, expect } from 'vitest';
-import { initAsync } from '../../src/index';
+import { initAsync, ShapeCollection } from '../../src/index';
 import { Polygon } from '../../src/Polygon';
 import { Solid } from '../../src/Solid';
 import { Curve } from '../../src/Curve';
@@ -50,7 +50,7 @@ describe('Polygon planar booleans', () =>
         const b = new Polygon(SQUARE).translate(5, 0, 0);       // shifted 5 in x
 
         // non-replacing: the overlap comes back as a NEW Polygon, `a` is untouched
-        const overlap = a.intersection(b);
+        const overlap = a.intersection(b) as Polygon;
         expect(overlap).not.toBe(a);
         expect(overlap.area()).toBeCloseTo(50, 1);              // 5 x 10 overlap
         expect(overlap.bbox().minX()).toBeCloseTo(5, 1);
@@ -64,6 +64,21 @@ describe('Polygon planar booleans', () =>
         const knife = new Polygon(SQUARE).translate(5, 0, 0).toCurve();
 
         expect(a.intersection(knife).area()).toBeCloseTo(50, 1);
+    });
+
+    it('intersection() in several places gives a ShapeCollection of Polygons', () =>
+    {
+        // a U, 30 wide, its two legs 10 wide and 20 high above y = 10
+        const u = new Polygon([[0, 0, 0], [30, 0, 0], [30, 30, 0], [20, 30, 0], [20, 10, 0], [10, 10, 0], [10, 30, 0], [0, 30, 0]]);
+        u.style.merge({ fill: { color: '#ff0000' } } as any);
+        const bar = new Polygon([[-5, 15, 0], [35, 15, 0], [35, 20, 0], [-5, 20, 0]]);
+
+        const shared = u.intersection(bar) as ShapeCollection<Polygon>;
+        expect(shared).toBeInstanceOf(ShapeCollection);
+        expect(shared.toArray().map(p => Math.round(p.area()))).toEqual([50, 50]);
+        expect(shared.toArray().every(p => p instanceof Polygon && p !== u)).toBe(true);
+        expect(shared.toArray().map(p => p.style.explicitData())).toEqual([u.style.explicitData(), u.style.explicitData()]);
+        expect(u.area()).toBeCloseTo(700, 1); // receiver unchanged
     });
 
     it('union() merges two overlapping polygons into one region', () =>

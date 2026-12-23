@@ -8,6 +8,9 @@ versions may contain breaking changes.
 
 ### Added
 
+- **`isShapeCollection()` on a single shape** (false). Only a collection had it, so asking it of
+  the result of `intersection()` or `difference()` threw when that result was one shape.
+
 - **`Mesh/Curve.rowFill(until, spacing, direction, distribute, close)`: fill a span with a row.**
   Copies of the shape every `spacing` (centre to centre) along `direction`, over a length or up
   to another shape, like studs in a wall or joists in a floor. `'grid'` (default) keeps the
@@ -60,6 +63,12 @@ versions may contain breaking changes.
   spline or an ellipse builds its arc-length table once instead of once per call.
 
 ### Changed
+
+- **`intersection()` gives every piece, on all shapes.** One shared shape comes back as that
+  shape, several as a `ShapeCollection`; `Curve` already did this. Two solids that meet in
+  several places used to give one `Solid` of loose parts, a `Polygon` kept its largest piece
+  only, and a `ShapeCollection` its first hit only. `Solid.intersect()` works like
+  `difference()`: a volume in several parts replaces the solid by a collection of them.
 
 - **The WASM kernel is 19% smaller: 8.65 MB, 3.34 MB gzipped (was 10.64 MB, 3.92 MB).**
   The release profile in `rust/Cargo.toml` was never read: cargo only takes profiles from the

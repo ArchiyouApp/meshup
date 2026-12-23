@@ -1413,7 +1413,7 @@ export class ShapeCollection<S extends CollectableShape = Shape>
     /** Intersect every shape in this collection with `other` (a Curve, Solid, or another
      *  ShapeCollection), aggregating all resulting intersections into one collection:
      *    - Curves yield their intersection Curves (curve∩curve outlines, curve∩mesh cuts)
-     *    - Meshes yield the boolean-intersection volume Solid (mesh∩mesh)
+     *    - Meshes yield the boolean-intersection volume (mesh∩mesh), a Solid per separate part
      *  When `other` is a collection, each of this collection's shapes is intersected with
      *  each of its shapes. Returns an empty ShapeCollection when there are no intersections. */
     /** Intersect every shape with `other`, aggregating results.
@@ -1443,13 +1443,15 @@ export class ShapeCollection<S extends CollectableShape = Shape>
         return result;
     }
 
-    /** Get only the first intersection (of possibly many) — a Curve or Solid. Returns null
-     *  if none. Same non-replacing, added-to-the-active-layer contract as intersections(). */
+    /** What this collection shares with `other`: the shape itself when it is one, a
+     *  ShapeCollection when there are several, null if none — as intersection() of a single
+     *  shape answers. Same non-replacing, added-to-the-active-layer contract as
+     *  intersections(), which always gives a collection. */
     @colSceneAdd
-    intersection(other: Curve | Solid | ShapeCollection<any>): Curve | Solid | null
+    intersection(other: Curve | Solid | ShapeCollection<any>): Curve | Solid | ShapeCollection<any> | null
     {
         const all = this._intersections(other);
-        return all.length ? all.first() as Curve | Solid : null;
+        return all.length ? all.checkSingle() as Curve | Solid | ShapeCollection<any> : null;
     }
 
     /** Extrude every shape in the collection, forwarding to each shape's own extrude() —
@@ -1473,8 +1475,11 @@ export class ShapeCollection<S extends CollectableShape = Shape>
         // the per-shape one must not add the same results a second time.
         if (typeof (shape as any).intersections === 'function')
         {
-            const hit = (shape as any)._intersections(other) as ShapeCollection<Curve> | null;
-            return (hit && hit.length) ? hit : null;
+            const hit = (shape as any)._intersections(other) as ShapeCollection<any> | null;
+            // Two brep solids that touch answer with the edges they touch in: volumes only, as below
+            const solids = (shape as any).type === 'Solid' && other?.type === 'Solid';
+            const pieces = (hit?.toArray() ?? []).filter(s => !solids || s.type === 'Solid');
+            return pieces.length ? new ShapeCollection<any>(...pieces) : null;
         }
         // Solid ∩ Solid → boolean-intersection volume. Work on a detached clone (not Solid.copy(),
         // which attaches a scene sibling) with the mutating _intersection(), to keep the
@@ -1484,7 +1489,9 @@ export class ShapeCollection<S extends CollectableShape = Shape>
             const clone = shape.inner()?.clone();
             if (!clone) return null;
             const volume = Solid.from(clone)._intersection(other);
-            return (volume?.inner()?.triangleCount() ?? 0) > 0 ? volume : null;
+            return (volume?.inner()?.triangleCount() ?? 0) > 0
+                        ? (volume as any)._separateSolids() as ShapeCollection<Solid>
+                        : null;
         }
         // Solid ∩ Curve → delegate to the Curve so we still get intersection Curves.
         if (shape instanceof Solid && typeof (other as any)?.intersections === 'function')
