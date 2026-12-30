@@ -69,9 +69,11 @@ export interface SceneNodeShape {
 
 export class SceneNode<S extends SceneNodeShape = Shape>
 {
-    name: string;
     style: Style;
 
+    private _name: string = '';
+    /** What the children are called in a path, by child; null when one came, went or was renamed */
+    private _childNames: Map<SceneNode<S>, string> | null = null;
     private _id: string; // Stable identity — see id()
 
     private _shape: S | null = null; // Shape held directly in this container (not in child containers)
@@ -85,6 +87,14 @@ export class SceneNode<S extends SceneNodeShape = Shape>
         this.name = name;
         this.style = new Style();
         this._id = uuid();
+    }
+
+    /** Name of this container. Siblings can have the same one, see path() */
+    get name(): string { return this._name; }
+    set name(name: string)
+    {
+        this._name = name;
+        if (this._parent) { this._parent._childNames = null; }
     }
 
     //// STATIC FACTORIES ////
@@ -284,11 +294,12 @@ export class SceneNode<S extends SceneNodeShape = Shape>
     /** Add a child container. Sets child._parent to this. Returns `this`. */
     addChild(child: SceneNode<S>): this
     {
-        if (!this._children.includes(child))
+        if (child._parent !== this)
         {
             if (child._parent) child._parent.removeChild(child);
             child._parent = this;
             this._children.push(child);
+            this._childNames = null;
         }
         return this;
     }
@@ -301,6 +312,7 @@ export class SceneNode<S extends SceneNodeShape = Shape>
         {
             child._parent = null;
             this._children.splice(idx, 1);
+            this._childNames = null;
         }
         return this;
     }
@@ -660,6 +672,18 @@ export class SceneNode<S extends SceneNodeShape = Shape>
         });
     }
 
+    /** What a child is called in a path. Worked out for all children at once and kept: done again for
+     *  every node it made the paths of a layer with 10,000 shapes take seconds */
+    private _displayNameOf(child: SceneNode<S>): string
+    {
+        if (!this._childNames)
+        {
+            const names = SceneNode._siblingDisplayNames(this._children);
+            this._childNames = new Map(this._children.map((c, i) => [c, names[i]]));
+        }
+        return this._childNames.get(child) ?? child.name;
+    }
+
     /** Canonical scene path of this node, e.g. `"Scene/walls/Box%5B0%5D"`. Identity used for
      *  selection/interaction across re-runs (shape UUIDs regenerate each run). The root is
      *  always emitted as 'Scene'; each segment uses the sibling-suffix rule and is
@@ -673,11 +697,7 @@ export class SceneNode<S extends SceneNodeShape = Shape>
         let path = encodeURIComponent('Scene');
         for (let i = 1; i < chain.length; i++)
         {
-            const parent = chain[i - 1];
-            const siblings = parent.children();
-            const names = SceneNode._siblingDisplayNames(siblings);
-            const idx = siblings.indexOf(chain[i]);
-            path += `/${encodeURIComponent(names[idx] ?? chain[i].name)}`;
+            path += `/${encodeURIComponent(chain[i - 1]._displayNameOf(chain[i]))}`;
         }
         return path;
     }

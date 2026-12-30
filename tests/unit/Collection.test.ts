@@ -1,4 +1,4 @@
-import { beforeAll, describe, it, expect } from 'vitest';
+import { beforeAll, describe, it, expect, vi } from 'vitest';
 import { initAsync } from '../../src/index';
 import { Solid } from '../../src/Solid';
 import { Curve } from '../../src/Curve';
@@ -69,6 +69,65 @@ describe('Collection.add()', () =>
         const c = new Collection(cube1);
         c.add(new Collection(cube2));
         expect(c.count()).toBe(2);
+    });
+
+    it('adds an array of more shapes than fit in one call', () =>
+    {
+        const many = Array.from({ length: 300_000 }, () => line);
+        expect(new Collection(many).count()).toBe(300_000);
+        expect(new Collection().add(new Collection(many)).count()).toBe(300_000);
+    });
+
+    it('keeps the indices right, however the list changed before', () =>
+    {
+        const [a, b, c, d] = Array.from({ length: 4 }, (_, i) => Curve.Line([0, 0, 0], [i + 1, 0, 0]));
+        const same = (col: any, shapes: any[]) =>
+        {
+            expect(col.toArray()).toHaveLength(shapes.length);
+            shapes.forEach((shape, i) => { expect(col.get(i)).toBe(shape); expect(col[i]).toBe(shape); });
+            expect(col[shapes.length]).toBeUndefined();
+        };
+        const col = new Collection(a);
+        col.add(b);
+        same(col, [a, b]);
+        col.add([c, d]);
+        same(col, [a, b, c, d]);
+        col.pop();
+        same(col, [a, b, c]);
+        col.add(d);
+        same(col, [a, b, c, d]);
+        col.remove(b);
+        same(col, [a, c, d]);
+        col.add(b);
+        same(col, [a, c, d, b]);
+    });
+
+    it('takes the shapes out of collections and arrays, however deep they are', () =>
+    {
+        const [a, b, c, d] = Array.from({ length: 4 }, (_, i) => Curve.Line([0, 0, 0], [i + 1, 0, 0]));
+        const col = new Collection([new Collection(a), [b, [new Collection([c])]], d]);
+        expect(col.toArray()).toEqual([a, b, c, d]);
+        expect(col.toSVG()!.match(/<path|<line|<polyline/g)).toHaveLength(4);
+        // a name makes it a group, in an array too
+        const posts = new Collection(a, b);
+        posts._name = 'posts';
+        expect(new Collection([posts, c]).getGroup('posts')!.toArray()).toEqual([a, b]);
+    });
+
+    it('takes the annotations of a collection along, each once', () =>
+    {
+        const [one, two] = [{ type: 'label' }, { type: 'dimensionLine' }], part = new Collection(line).addAnnotations(one);
+        expect(new Collection(part).getAnnotations()).toEqual([one]);
+        expect(new Collection([part, new Collection(line).addAnnotations([one, two])]).getAnnotations()).toEqual([one, two]);
+        expect(part.annotations).toEqual([one]);
+    });
+
+    it('says so when there is something in an array that is no shape', () =>
+    {
+        const said = vi.spyOn(console, 'error').mockImplementation(() => {});
+        expect(new Collection([line, null, 'line'] as any).count()).toBe(1);
+        expect(said).toHaveBeenCalledTimes(2);
+        said.mockRestore();
     });
 
     it('adds multiple shapes passed as separate arguments', () =>

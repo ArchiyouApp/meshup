@@ -146,6 +146,17 @@ versions may contain breaking changes.
 
 ### Fixed
 
+- **A collection can take more than some 100,000 shapes at once.** `collection.add(shapes)` stopped
+  with "Maximum call stack size exceeded", as did `new ShapeCollection(shapes)`.
+
+- **Collections in an array are flattened.** `collection([a, b])` kept the collections `a` and `b` as
+  members, and a drawing of it was empty; `collection(a, b)` was right. The annotations of a collection
+  now also come along when it is added to another, and what is no shape in an array is reported.
+
+- **Large flat scenes are quick.** `SceneNode.path()` named all siblings again for every node, and
+  `collection.add(shape)` numbered all shapes again for every one: with 10,000 shapes in a layer that
+  took seconds. Both now do only what changed.
+
 - **Flat faces of 64 corners or more keep closed.** Their triangles had extra points on the outline,
   which the faces beside them did not have. After that every cut went by the slower route and left
   lines across flat walls, in `edges()` and in drawings. Seen in the walls of a house with a door in

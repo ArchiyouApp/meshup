@@ -27,6 +27,48 @@ describe('SceneNode large flat scene', () =>
     });
 });
 
+// ─── Paths ────────────────────────────────────────────────────────────────────
+
+describe('SceneNode.path()', () =>
+{
+    const names = (node: SceneNode) => node.children().map(c => decodeURIComponent(c.path()));
+
+    it('numbers siblings of the same name, and follows what is added, removed and renamed', () =>
+    {
+        const root = SceneNode.root(), layer = new SceneNode('walls'), [a, b, c] = ['box', 'box', 'post'].map(n => new SceneNode(n));
+        root.addChild(layer);
+        [a, b, c].forEach(n => layer.addChild(n));
+        expect(names(layer)).toEqual(['Scene/walls/box[0]', 'Scene/walls/box[1]', 'Scene/walls/post']);
+        c.name = 'box';
+        expect(names(layer)).toEqual(['Scene/walls/box[0]', 'Scene/walls/box[1]', 'Scene/walls/box[2]']);
+        layer.removeChild(a);
+        expect(names(layer)).toEqual(['Scene/walls/box[0]', 'Scene/walls/box[1]']);
+        b.detach();
+        expect(names(layer)).toEqual(['Scene/walls/box']);
+        layer.addChild(a);
+        layer.name = 'roof';
+        expect(names(layer)).toEqual(['Scene/roof/box[0]', 'Scene/roof/box[1]']);
+        // to another layer: both know
+        const other = new SceneNode('floor');
+        root.addChild(other);
+        expect(names(other)).toEqual([]);
+        other.addChild(a);
+        expect(names(layer)).toEqual(['Scene/roof/box']);
+        expect(names(other)).toEqual(['Scene/floor/box']);
+        expect(a.path()).toBe('Scene/floor/box');
+    });
+
+    it('is quick for all shapes of a large flat layer', () =>
+    {
+        const root = SceneNode.root(), nodes = Array.from({ length: 20000 }, () => new SceneNode('line'));
+        const start = performance.now();
+        nodes.forEach(n => root.addChild(n));
+        expect(nodes.map(n => n.path())[19999]).toBe(`Scene/${encodeURIComponent('line[19999]')}`);
+        // some 50 ms; naming all siblings again for every node took a minute
+        expect(performance.now() - start).toBeLessThan(5000);
+    });
+});
+
 // ─── Construction ─────────────────────────────────────────────────────────────
 
 describe('SceneNode construction', () =>

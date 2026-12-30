@@ -127,9 +127,18 @@ export class ShapeCollection<S extends CollectableShape = Shape>
         this._setFakeArrayKeys();
     }
 
-    /** Expose shapes as numeric index properties (col[0], col[1], ...) for array-like access. */
-    _setFakeArrayKeys(): void
+    /** Expose shapes as numeric index properties (col[0], col[1], ...) for array-like access.
+     *  @param from the first shape that is new, when some were only added at the end: all of them
+     *      again for every shape makes adding thousands one by one slow */
+    _setFakeArrayKeys(from: number = 0): void
     {
+        if (from > 0 && from === this._fakeArrayLength)
+        {
+            this._shapes.slice(from).forEach((shape, i) => { (this as any)[from + i] = shape; });
+            this._fakeArrayLength = this._shapes.length;
+            this._setFakeGroupKeys();
+            return;
+        }
         for (let i = this._shapes.length; i < this._fakeArrayLength; i++) { delete (this as any)[i]; }
         this._shapes.forEach((shape, i) => { (this as any)[i] = shape; });
         this._fakeArrayLength = this._shapes.length;
@@ -242,45 +251,39 @@ export class ShapeCollection<S extends CollectableShape = Shape>
         this._setFakeArrayKeys();
     }
 
+    /** Put what add() got in the list: a shape, or all shapes of a collection or an array, whatever is
+     *  in those. A collection within an array was kept as one member, which no drawing knew what to do
+     *  with. One by one: as arguments of one call more than some 100,000 overflow the stack.
+     *  @param named gets the collections that have a name of their own */
+    private _take(what: S | ShapeCollection<any> | Array<any>, named: Array<ShapeCollection<any>>): void
+    {
+        // A shape of THIS kernel, or of any other kernel that lives in the same scene: brep shapes
+        // implement isShapeClass() for exactly this. Collections answer that too, but are no shape.
+        if (Shape.isShape(what) || ShapeCollection.isForeignShape(what)) { this._shapes.push(what as S); }
+        else if (Array.isArray(what)) { what.forEach(item => this._take(item, named)); }
+        else if (ShapeCollection.isShapeCollection(what) || ShapeCollection.isForeignCollection(what))
+        {
+            const col = what as ShapeCollection<any>;
+            if (ShapeCollection.isShapeCollection(col) && col._name && col._name !== 'collection') { named.push(col); }
+            col.toArray().forEach(item => this._take(item, named));
+            // its own dimension lines and labels; those of its shapes come with the shapes
+            if (Array.isArray(col.annotations)) { this.addAnnotations(col.annotations); }
+        }
+        else
+        {
+            console.error(`ShapeCollection::add(): Invalid shape(s). Supply something [<Shape>|<ShapeCollection>|Array<Shape>]. Skipping:`, what);
+        }
+    }
+
     add(...shapes: Array<S | ShapeCollection<any> | Array<any>>): this
     {
         const before = this._shapes.length;
         // Sub-collections that carry a real name become groups of this collection - see below
         const namedCols: Array<ShapeCollection<any>> = [];
 
-        shapes.forEach(shapeArg =>
-        {
-            // A shape of THIS kernel, or of any other kernel that lives in the same scene
-            // (brep shapes implement isShapeClass() for exactly this — see the array branch).
-            // Collections answer isShapeClass() too, so they are kept out here and flattened below.
-            if (Shape.isShape(shapeArg) || ShapeCollection.isForeignShape(shapeArg))
-            {
-                this._shapes.push(shapeArg as S);
-            }
-            else if (Array.isArray(shapeArg) || ShapeCollection.isShapeCollection(shapeArg) || ShapeCollection.isForeignCollection(shapeArg))
-            {
-                if (ShapeCollection.isShapeCollection(shapeArg) && shapeArg._name && shapeArg._name !== 'collection')
-                {
-                    namedCols.push(shapeArg);
-                }
-                const addShapes: S[] = Array.isArray(shapeArg)
-                    ? (shapeArg as any[])
-                        .filter(s => {
-                            // HACKY: If you want to force any instance to be accepted as a shape,
-                            // implement isShapeClass() on it to return true, and ShapeCollection will accept it.
-                            return Shape.isShape(s) || s.isShapeClass?.();
-                        }) as S[]
-                    : (shapeArg as any).toArray() as S[];     // this kernel's collection or another's — flattened either way
+        shapes.forEach(shapeArg => this._take(shapeArg, namedCols));
 
-                this._shapes.push(...addShapes);
-            }
-            else
-            {
-                console.error(`ShapeCollection::add(): Invalid shape(s). Supply something [<Shape>|<ShapeCollection>|Array<Shape>]. Skipping:`, shapeArg);
-            }
-        });
-
-        this._setFakeArrayKeys();
+        this._setFakeArrayKeys(before);
 
         // Scene-backed collections re-parent newly added shapes into their layer node.
         if (this._layer)
