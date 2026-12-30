@@ -1391,9 +1391,27 @@ pub fn tessellate_path(path: &CurvePath2, q: &TessQuality) -> Result<Vec<[f64; 2
             CurveGeometry2::CircularArc(a) => Some(a),
             _ => None,
         };
+        // A conic is sampled from its control net in f64. `point_at` works its points out in
+        // exact arithmetic first and rounds them to f64 after: the same points, at about
+        // 20 µs each, which made every length, bounding box and end point of a part of an
+        // ellipse cost 10 ms.
+        let conic = match curve.geometry()
+        {
+            CurveGeometry2::RationalQuadraticBezier(c) => conic_net(c),
+            _ => None,
+        };
         for i in 0..=samples
         {
             let t = i as f64 / samples as f64;
+            if let Some(net) = &conic
+            {
+                let xy = conic_point(net, t);
+                if out.last() != Some(&xy)
+                {
+                    out.push(xy);
+                }
+                continue;
+            }
             let pt = match arc
             {
                 Some(a) => match a.point_at_sweep_fraction(&real(t)?, &pol)
@@ -1415,6 +1433,34 @@ pub fn tessellate_path(path: &CurvePath2, q: &TessQuality) -> Result<Vec<[f64; 2
         }
     }
     Ok(out)
+}
+
+/// The control net of a conic span in f64: its three points and their weights. `None` when one
+/// of them is not finite.
+fn conic_net(conic: &RationalQuadraticBezier2) -> Option<([[f64; 2]; 3], [f64; 3])>
+{
+    let [p0, p1, p2] = conic.control_points();
+    let [w0, w1, w2] = conic.weights();
+    Some((
+        [point_to_f64(p0)?, point_to_f64(p1)?, point_to_f64(p2)?],
+        [w0.to_f64_lossy()?, w1.to_f64_lossy()?, w2.to_f64_lossy()?],
+    ))
+}
+
+/// The point of a conic span at parameter `t`: the mean of its net by the weighted Bernstein
+/// terms, as `RationalQuadraticBezier2::point_at` has it. The ends are the end points as they
+/// are, so that two spans that meet still meet.
+fn conic_point((p, w): &([[f64; 2]; 3], [f64; 3]), t: f64) -> [f64; 2]
+{
+    if t <= 0.0 { return p[0]; }
+    if t >= 1.0 { return p[2]; }
+    let s = 1.0 - t;
+    let b = [s * s * w[0], 2.0 * s * t * w[1], t * t * w[2]];
+    let sum = b[0] + b[1] + b[2];
+    [
+        (b[0] * p[0][0] + b[1] * p[1][0] + b[2] * p[2][0]) / sum,
+        (b[0] * p[0][1] + b[1] * p[1][1] + b[2] * p[2][1]) / sum,
+    ]
 }
 
 /// Sample count for one exact span, under a [`TessQuality`] profile.

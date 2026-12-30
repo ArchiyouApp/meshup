@@ -109,7 +109,7 @@ export { TOLERANCE, SHAPE_DEFAULT_STYLE } from './constants';
 export { setQuality, getQuality, resetQuality, QUALITY_PRESETS, DEFAULT_QUALITY_PRESET } from './quality';
 export type { QualityPreset, QualitySettings } from './quality';
 export { isPointLike, isAxisDirection } from './types';
-export type { AxisDirection, RowFillDistribute } from './types';
+export type { AxisDirection, BasePlane, RowFillDistribute } from './types';
 export { ANNOTATIONS_SVG_START, ANNOTATIONS_SVG_END, ANNOTATION_MARGIN_MM } from './ShapeCollection';
 export type { SpanParams, SpanPoint } from './types';
 export type { ProjectionOptions, HlrStrategy } from './types';

@@ -89,6 +89,10 @@ fn metric_quality_or(tol: Option<f64>) -> hcurve::TessQuality
 /// their preview by.
 const PARALLEL_VERIFICATION_TOL: f64 = 1.0e-4;
 
+/// How far a point may be off a plane and still count as lying in it, in model units. The same
+/// bound as the one two ends meet within (see [`path_is_looped`]).
+const SAME_PLANE_TOL: Real = 1.0e-7;
+
 /// An orthonormal planar frame in 3D: `world = origin + x·u + y·v`.
 #[derive(Clone, Debug)]
 struct Frame
@@ -275,6 +279,12 @@ impl Frame
     fn similarity_from(&self, source: &Frame) -> Option<Similarity2>
     {
         let d0 = source.origin - self.origin;
+        // Parallel is not the same plane: the linear part below is a perfect similarity for a
+        // plane that lies above this one, and the curve on it would be read as if it lay here.
+        if d0.dot(&self.x.cross(&self.y)).abs() > SAME_PLANE_TOL
+        {
+            return None;
+        }
         let a = source.x.dot(&self.x);
         let b = source.y.dot(&self.x);
         let xoff = d0.dot(&self.x);
@@ -673,12 +683,49 @@ impl Curve3DJs
     /// `None` when the two planes are not related by an exact similarity (non-coplanar).
     fn spans_in_frame(&self, target: &Frame) -> Option<Vec<Curve2>>
     {
+        let Some(sim) = target.similarity_from(&self.frame)
+        else
+        {
+            return self.lines_in_frame(target);
+        };
         let spans = self.exact_spans().ok()?;
         let path = hcurve::join_curves(spans).ok()?;
-        let sim = target.similarity_from(&self.frame)?;
         path.transform_similarity(&sim, &hcurve::policy())
             .ok()
             .map(|p| hcurve::done(p).curves().to_vec())
+    }
+
+    /// The spans of a curve of straight lines only, in `target`'s local coordinates. `None`
+    /// when it has another kind of span, or a corner that is not in `target`'s plane.
+    ///
+    /// A straight line has no plane of its own. The frame it was given is a world plane it
+    /// happens to lie in (see [`Frame::from_points`]), and that says nothing about the curve
+    /// it is joined to: the level line of a profile drawn on XZ gets the frame of XY, and no
+    /// similarity takes that one to the frame of the arc next to it. Its corners do lie in the
+    /// plane of that arc, so they are read there. Without this the two were joined as curves
+    /// in space, where a part of an ellipse only exists as the chords of its tessellation.
+    fn lines_in_frame(&self, target: &Frame) -> Option<Vec<Curve2>>
+    {
+        if self.space.is_some()
+        {
+            return None;
+        }
+        let normal = target.x.cross(&target.y);
+        let local = |p: &Point2| -> Option<Point2>
+        {
+            let world = self.frame.to_world(seg_local(p));
+            let xy = ((world - target.origin).dot(&normal).abs() <= SAME_PLANE_TOL).then(|| target.to_local(&world))?;
+            hcurve::point(xy[0], xy[1]).ok()
+        };
+        self.exact_spans()
+            .ok()?
+            .iter()
+            .map(|span| match span.geometry()
+            {
+                CurveGeometry2::Line(_) => LineSeg2::try_new(local(span.start())?, local(span.end())?).ok().map(Curve2::from),
+                _ => None,
+            })
+            .collect()
     }
 
     /// This curve's NURBS carrier, when it is exactly one spline span.
@@ -809,6 +856,13 @@ impl Curve3DJs
         {
             let local = hcurve::point_at_arclen(segs, t).map_err(err)?;
             return Ok(self.frame.to_world(seg_local(&local)));
+        }
+        // The ends of a path are the ends of its first and last span: there is no length to
+        // measure, and start() and end() are asked for all the time.
+        if let (Geom::Path(pg), true) = (&self.geom, t <= 0.0 || t >= 1.0)
+        {
+            let end = if t <= 0.0 { pg.path.start() } else { pg.path.end() };
+            return Ok(self.frame.to_world(seg_local(end)));
         }
         let (pts, cum) = self.arc_length_table(&metric_quality()).map_err(err)?;
         if pts.is_empty()
@@ -2051,19 +2105,29 @@ impl Curve3DJs
     #[wasm_bindgen(js_name = concat)]
     pub fn concat(&self, other: &Curve3DJs) -> Result<Curve3DJs, JsValue>
     {
-        // Out of one plane the two are joined as curves in space.
-        let Some(others) = other.spans_in_frame(&self.frame).filter(|_| self.space.is_none() && other.space.is_none())
-        else
-        {
-            return Self::spaced(self.to_space().and_then(|a| a.join(&other.to_space()?)));
-        };
-        let mut spans = self.exact_spans().map_err(err)?;
+        let planar = self.space.is_none() && other.space.is_none();
+        // In the plane of this curve, or in that of the other when this one is the straight
+        // line that has no plane of its own (see `lines_in_frame`).
+        let (frame, mut spans, others) =
+            if let Some(others) = other.spans_in_frame(&self.frame).filter(|_| planar)
+            {
+                (self.frame.clone(), self.exact_spans().map_err(err)?, others)
+            }
+            else if let Some(mine) = self.lines_in_frame(&other.frame).filter(|_| planar)
+            {
+                (other.frame.clone(), mine, other.exact_spans().map_err(err)?)
+            }
+            else
+            {
+                // Out of one plane the two are joined as curves in space.
+                return Self::spaced(self.to_space().and_then(|a| a.join(&other.to_space()?)));
+            };
         spans.extend(others);
         let path = hcurve::join_curves(spans).map_err(err)?;
         // Decide closure BEFORE normalizing: normalizing to a CurveString2/Contour2 fixes
         // the open/closed choice, so the test has to happen on the path itself.
         let closed = path_is_looped(&path);
-        Ok(Curve3DJs::from_path_normalized(self.frame.clone(), path, closed))
+        Ok(Curve3DJs::from_path_normalized(frame, path, closed))
     }
 
     /// Close the curve by appending a straight segment from its end back to its start,

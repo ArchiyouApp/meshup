@@ -660,6 +660,130 @@ export class Curve extends Shape
         return Curve.Polyline([p0, p1, p2, p3, p0]);
     }
 
+    /** Create a closed regular polygon: `sides` equal sides around `center`, with a corner on the
+     *  local X axis of the plane. Made by the kernel (csgrs `regularNGon`).
+     *  @param sides  - number of sides, 3 or more
+     *  @param radius - from the centre to a corner, or with `to: 'flats'` to the middle of a side
+     *                  (half the width across flats, the size of the wrench for a nut)
+     *  @param center - centre of the polygon (default: origin)
+     *  @param to     - what `radius` reaches: 'corners' (default) or 'flats'
+     *  @param plane  - base plane the polygon lies on (default: 'xy')
+     */
+    static RegularPolygon(sides: number = 6, radius: number = 50, center: PointLike = [0, 0, 0],
+                          to: 'corners'|'flats' = 'corners', plane: BasePlane = 'xy'): Curve
+    {
+        if (!Number.isInteger(sides) || sides < 3 || typeof radius !== 'number' || !(radius > 0) || !isPointLike(center))
+        {
+            throw new Error('Curve.RegularPolygon(): Invalid input. Please supply a whole number of 3 or more sides, a radius above 0 and a PointLike for center.');
+        }
+        if (to !== 'corners' && to !== 'flats')
+        {
+            throw new Error(`Curve.RegularPolygon(): Unknown '${to}': the radius is to the 'corners' or to the 'flats'.`);
+        }
+
+        const toCorner = (to === 'flats') ? radius / Math.cos(Math.PI / sides) : radius;
+        return Curve._outlineOnPlane(getCsgrs().SketchJs.regularNGon(sides, toCorner, null), center, plane, 'Curve.RegularPolygon()');
+    }
+
+    /** Create a closed star: `points` points at `outerRadius`, with the corners between them at
+     *  `innerRadius`. The first point is on the local X axis of the plane. Made by the kernel
+     *  (csgrs `star`). Also the section of a fluted pin or a star recess.
+     *  @param points      - number of points, 2 or more
+     *  @param outerRadius - from the centre to a point
+     *  @param innerRadius - from the centre to a corner between two points
+     *  @param center      - centre of the star (default: origin)
+     *  @param plane       - base plane the star lies on (default: 'xy')
+     */
+    static Star(points: number = 5, outerRadius: number = 50, innerRadius: number = 25, center: PointLike = [0, 0, 0],
+                plane: BasePlane = 'xy'): Curve
+    {
+        if (!Number.isInteger(points) || points < 2 || !(outerRadius > 0) || !(innerRadius > 0) || !isPointLike(center))
+        {
+            throw new Error('Curve.Star(): Invalid input. Please supply a whole number of 2 or more points, radii above 0 and a PointLike for center.');
+        }
+
+        return Curve._outlineOnPlane(getCsgrs().SketchJs.star(points, outerRadius, innerRadius, null), center, plane, 'Curve.Star()');
+    }
+
+    /** Create an arc around a centre, from `startAngle` to `endAngle`: a part of a circle, or of
+     *  an ellipse with `radius` as `[radiusX, radiusY]`. Angles are in degrees, counterclockwise
+     *  from the local X axis of the plane; a full turn gives the closed circle or ellipse.
+     *  A part of a circle is an exact arc, a part of an ellipse an exact conic. Both stay
+     *  what they are when they are joined to other curves (connect(), Compound()).
+     *  @param center     - centre of the circle or ellipse
+     *  @param radius     - radius, or `[radiusX, radiusY]` along the plane's own axes
+     *  @param startAngle - where the arc starts (degrees)
+     *  @param endAngle   - where the arc ends (degrees)
+     *  @param plane      - base plane the arc lies on (default: 'xy')
+     */
+    static ArcAround(center: PointLike = [0, 0, 0], radius: number|[number, number] = 50, startAngle: number = 0,
+                     endAngle: number = 90, plane: BasePlane = 'xy'): Curve
+    {
+        const [radiusX, radiusY] = Array.isArray(radius) ? radius : [radius, radius];
+        if (!isPointLike(center) || !(radiusX > 0) || !(radiusY > 0) || !Number.isFinite(startAngle) || !Number.isFinite(endAngle) || startAngle === endAngle)
+        {
+            throw new Error('Curve.ArcAround(): Invalid input. Please supply a PointLike for center, a radius (or [radiusX, radiusY]) above 0, and two different angles in degrees.');
+        }
+
+        const def = Curve._basePlane(plane, 'Curve.ArcAround()');
+        const normal = Vector.from(def.xDir).cross(Vector.from(def.yDir)).toArray();
+        const whole = Math.abs(endAngle - startAngle) >= 360;
+
+        if (radiusX !== radiusY)
+        {
+            return Curve.EllipticalArc(radiusX, radiusY, startAngle, whole ? startAngle + 360 : endAngle, center, 0, normal);
+        }
+        if (whole)
+        {
+            return Curve.Circle(radiusX, center, normal);
+        }
+
+        // a part of a circle: through its start, its middle and its end
+        const c = Point.from(center);
+        const [start, mid, end] = [startAngle, (startAngle + endAngle) / 2, endAngle]
+            .map(angle => [radiusX * Math.cos(rad(angle)), radiusX * Math.sin(rad(angle))])
+            .map(([u, v]) => Curve._onPlane(u, v, c, def));
+        return Curve._arcFromThreePoints(start, mid, end);
+    }
+
+    /** The definition of a base plane by its name, or an error that names the caller */
+    static _basePlane(plane: BasePlane, caller: string): { normal: [number, number, number], xDir: [number, number, number], yDir: [number, number, number] }
+    {
+        const def = BASE_PLANE_NAME_TO_PLANE[plane];
+        if (!def)
+        {
+            throw new Error(`${caller}: Unknown plane '${plane}'. Use one of: ${Object.keys(BASE_PLANE_NAME_TO_PLANE).join(', ')}.`);
+        }
+        return def;
+    }
+
+    /** The point (u, v) of a base plane's own axes, around `center`, as a point in space */
+    static _onPlane(u: number, v: number, center: Point, def: { xDir: [number, number, number], yDir: [number, number, number] }): Point
+    {
+        return new Point(
+            center.x + u * def.xDir[0] + v * def.yDir[0],
+            center.y + u * def.xDir[1] + v * def.yDir[1],
+            center.z + u * def.xDir[2] + v * def.yDir[2]);
+    }
+
+    /** The outline of a flat csgrs sketch (its first ring) as a closed polyline on a base plane,
+     *  around `center`. The sketch is freed. */
+    static _outlineOnPlane(sketch: SketchJs, center: PointLike, plane: BasePlane, caller: string): Curve
+    {
+        const def = Curve._basePlane(plane, caller);
+        const [ring] = Solid._extractSketchRings(sketch);
+        (sketch as any).free?.();
+        if (!ring || ring.points.length < 4)
+        {
+            throw new Error(`${caller}: The kernel made no outline from these sizes.`);
+        }
+
+        const c = Point.from(center);
+        const corners = ring.points.map(([u, v]) => Curve._onPlane(u, v, c, def));
+        // csgrs repeats the first point as the last: the very same Point closes the polyline exactly
+        return Curve.Polyline([...corners.slice(0, -1), corners[0]]);
+    }
+
     /** Build a CompoundCurve from an ordered array of connecting Curves.
      *  Rebuilds a joined polyline through the concatenated control points.
      */
@@ -2902,7 +3026,8 @@ export class Curve extends Shape
     }
 
     /** Connect endpoints to endpoints of another Curve by creating Line
-     *      and if possible create a single continuous (closed) curve
+     *      and if possible create a single continuous (closed) curve.
+     *      Curves that already meet at an end are only joined there: no Line is added.
      * 
      *  Setting the distance controls behaviour:
      *  - maxGap = undefined: connect both endpoints unrelated to distance
@@ -2927,16 +3052,16 @@ export class Curve extends Shape
         const totalGap = (pairing: typeof pairingA) => pairing.reduce((sum, [a, b]) => sum + a.distance(b), 0);
         const bestPairing = totalGap(pairingA) <= totalGap(pairingB) ? pairingA : pairingB;
 
-        // Create a connector line for each pair within maxGap (undefined = always connect).
-        const addedLines: Array<Curve> = [];
-        bestPairing.forEach(([a, b]) =>
-        {
-            const dist = a.distance(b);
-            if (maxGap === undefined || dist <= maxGap)
-            {
-                addedLines.push(Curve.Line(a, b));
-            }
-        });
+        // Curves that already meet at an end are only joined, as on brep: bridging their other
+        // ends too would close what nobody asked to close (an L stays open; close() closes it)
+        const meet = bestPairing.some(([a, b]) => a.distance(b) <= Curve.ZERO_LENGTH_TOLERANCE);
+
+        // Otherwise a connector line for each pair within maxGap (undefined = always connect).
+        const addedLines: Array<Curve> = meet
+            ? []
+            : bestPairing
+                .filter(([a, b]) => maxGap === undefined || a.distance(b) <= maxGap)
+                .map(([a, b]) => Curve.Line(a, b));
 
         // Combine both curves' spans with the added connector lines into a new CompoundCurve
         const combinedCurves = new ShapeCollection<Curve>(

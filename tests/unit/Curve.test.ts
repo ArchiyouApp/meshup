@@ -2368,3 +2368,194 @@ describe('Curve.sweep()', () =>
         expect(swept.volume()!).toBeCloseTo(20, 9);
     });
 });
+
+describe('Curve.RegularPolygon()', () =>
+{
+    const size = (c: Curve) => [c.bbox()!.width(), c.bbox()!.depth(), c.bbox()!.height()];
+
+    it('is a closed outline with a corner on the x axis and the radius to its corners', () =>
+    {
+        const hexagon = Curve.RegularPolygon(6, 10);
+        expect(hexagon.isClosed()).toBe(true);
+        expect(hexagon.segments().length).toBe(6);
+        expect(hexagon.start().toArray()[0]).toBeCloseTo(10, 9);
+        expect(size(hexagon)[0]).toBeCloseTo(20, 9);
+        expect(size(hexagon)[1]).toBeCloseTo(10 * Math.sqrt(3), 9);
+    });
+
+    it("measures the radius to the middle of its sides with 'flats'", () =>
+    {
+        const hexagon = Curve.RegularPolygon(6, 6.5, [0, 0, 0], 'flats');
+        expect(size(hexagon)[1]).toBeCloseTo(13, 9);
+        expect(size(hexagon)[0]).toBeCloseTo(26 / Math.sqrt(3), 9);
+    });
+
+    it('lies around its centre on the plane asked for', () =>
+    {
+        const square = Curve.RegularPolygon(4, 10, [100, 5, 20], 'corners', 'xz');
+        expect(size(square).map(v => Math.round(v * 1e6) / 1e6)).toEqual([20, 0, 20]);
+        expect(square.bbox()!.center().distance([100, 5, 20])).toBeLessThan(1e-9);
+    });
+
+    it('refuses wrong input, and says what it needs', () =>
+    {
+        expect(() => Curve.RegularPolygon(2, 10)).toThrow('Curve.RegularPolygon()');
+        expect(() => Curve.RegularPolygon(6, 0)).toThrow('Curve.RegularPolygon()');
+        expect(() => Curve.RegularPolygon(6, 10, [0, 0, 0], 'edges' as any)).toThrow('Curve.RegularPolygon()');
+        expect(() => Curve.RegularPolygon(6, 10, [0, 0, 0], 'corners', 'sky' as any)).toThrow('Curve.RegularPolygon()');
+    });
+});
+
+describe('Curve.Star()', () =>
+{
+    it('has a point on the outer radius and a dent on the inner one, in turns', () =>
+    {
+        const star = Curve.Star(6, 10, 5);
+        expect(star.isClosed()).toBe(true);
+        expect(star.segments().length).toBe(12);
+        const radii = star.vertices().toArray().map(v => Math.hypot(v.x, v.y));
+        expect(Math.max(...radii)).toBeCloseTo(10, 9);
+        expect(Math.min(...radii)).toBeCloseTo(5, 9);
+    });
+
+    it('refuses wrong input', () =>
+    {
+        expect(() => Curve.Star(1, 10, 5)).toThrow('Curve.Star()');
+        expect(() => Curve.Star(5, 10, 0)).toThrow('Curve.Star()');
+    });
+});
+
+describe('Curve.ArcAround()', () =>
+{
+    it('is an exact arc between two angles, counterclockwise', () =>
+    {
+        const quarter = Curve.ArcAround([10, 20, 0], 5, 0, 90);
+        expect(quarter.subtype()).toBe('Arc');
+        expect(quarter.length()).toBeCloseTo(Math.PI * 5 / 2, 9);
+        expect(quarter.start().distance([15, 20, 0])).toBeLessThan(1e-9);
+        expect(quarter.end().distance([10, 25, 0])).toBeLessThan(1e-9);
+    });
+
+    it('runs clockwise to a smaller angle, and around the far side for more than half a turn', () =>
+    {
+        const half = Curve.ArcAround([0, 0, 0], 10, 90, -90);
+        expect(half.bbox()!.max().x).toBeCloseTo(10, 6);
+        expect(half.bbox()!.min().x).toBeCloseTo(0, 6);
+
+        const most = Curve.ArcAround([0, 0, 0], 8.5, -54, 234);
+        expect(most.length()).toBeCloseTo(2 * Math.PI * 8.5 * 288 / 360, 6);
+        expect(most.bbox()!.max().y).toBeCloseTo(8.5, 6);
+    });
+
+    it('stands up on xz and yz: from the first axis of the plane to z', () =>
+    {
+        const front = Curve.ArcAround([0, 0, 50], 10, 0, 90, 'xz');
+        expect(front.start().distance([10, 0, 50])).toBeLessThan(1e-9);
+        expect(front.end().distance([0, 0, 60])).toBeLessThan(1e-9);
+
+        const side = Curve.ArcAround([0, 0, 50], 10, 0, 90, 'yz');
+        expect(side.start().distance([0, 10, 50])).toBeLessThan(1e-9);
+        expect(side.end().distance([0, 0, 60])).toBeLessThan(1e-9);
+    });
+
+    it('is a part of an ellipse with two radii', () =>
+    {
+        const quarter = Curve.ArcAround([0, 0, 50], [10, 4], 0, 90, 'xz');
+        expect(quarter.subtype()).toBe('Ellipse');
+        expect(quarter.start().distance([10, 0, 50])).toBeLessThan(1e-9);
+        expect(quarter.end().distance([0, 0, 54])).toBeLessThan(1e-9);
+    });
+
+    it('is the closed circle for a whole turn', () =>
+    {
+        const whole = Curve.ArcAround([0, 0, 0], 10, 0, 360);
+        expect(whole.isClosed()).toBe(true);
+        expect(whole.length()).toBeCloseTo(2 * Math.PI * 10, 6);
+    });
+
+    it('refuses wrong input', () =>
+    {
+        expect(() => Curve.ArcAround([0, 0, 0], 0, 0, 90)).toThrow('Curve.ArcAround()');
+        expect(() => Curve.ArcAround([0, 0, 0], 10, 45, 45)).toThrow('Curve.ArcAround()');
+        expect(() => Curve.ArcAround([0, 0, 0], 10, 0, 90, 'sky' as any)).toThrow('Curve.ArcAround()');
+    });
+});
+
+describe('Curve.connect() of curves that already meet', () =>
+{
+    it('only joins them: no line of no length', () =>
+    {
+        const tongue = Curve.Polyline([-4, 0, 6], [-4, 0, 0], [4, 0, 0], [4, 0, 6])
+            .connect(Curve.ArcAround([0, 0, 6], 4, 0, 180, 'xz'));
+        expect(tongue.isClosed()).toBe(true);
+        expect(tongue.length()).toBeCloseTo(20 + Math.PI * 4, 9);
+    });
+
+    it('leaves the other end open when they meet at one end only', () =>
+    {
+        const hook = Curve.Line([0, 0, 10], [0, 0, 0])
+            .connect(Curve.ArcAround([5, 0, 0], 5, 180, 270, 'xz'));
+        expect(hook.isClosed()).toBe(false);
+        expect(hook.length()).toBeCloseTo(10 + Math.PI * 5 / 2, 9);
+    });
+});
+
+describe('Curves joined off the plane xy', () =>
+{
+    const conics = (curve: Curve) => curve.spanParams().filter(span => span.kind === 'conic').length;
+
+    it('keeps a part of an ellipse exact next to a single line, which has no plane of its own', () =>
+    {
+        // the level line lies in xy as much as in xz: it must take the plane of the arc
+        const dome = Curve.ArcAround([5, 0, 50], [5, 4], 90, 0, 'xz');
+        const level = Curve.Line([0, 0, 54], [5, 0, 54]);
+
+        [Curve.Compound([level, dome]), Curve.Compound([dome.copy().reverse(), level.copy().reverse()])]
+            .forEach(joined =>
+            {
+                expect(joined.spans().count()).toBe(2);
+                expect(conics(joined)).toBe(1);
+                expect(joined.isPlanar()).toBe(true);
+            });
+    });
+
+    it('keeps it exact in an outline made with connect(), which joins span by span', () =>
+    {
+        const dome = Curve.ArcAround([0, 0, 50], [10, 4], 0, 90, 'xz');
+        const outline = Curve.Polyline([0, 0, 0], [10, 0, 0], dome.start())
+            .connect(dome)
+            .close();
+        expect(outline.spans().count()).toBe(4);
+        expect(conics(outline)).toBe(1);
+        expect(outline.isClosed()).toBe(true);
+    });
+
+    it('does not flatten a curve onto a parallel plane it is joined from', () =>
+    {
+        const low = Curve.Polyline([0, 0, 0], [10, 0, 0], [10, 10, 0]);
+        const high = Curve.Polyline([10, 10, 50], [0, 10, 50], [0, 0, 50]);
+        const joined = Curve.Compound([low, high]);
+        expect(joined.end().distance([0, 0, 50])).toBeLessThan(1e-9);
+        expect(joined.bbox()!.height()).toBeCloseTo(50, 9);
+        expect(joined.length()).toBeCloseTo(20 + 50 + 20, 9);
+    });
+});
+
+describe('A part of an ellipse', () =>
+{
+    it('starts and ends on its own end points', () =>
+    {
+        const quarter = Curve.ArcAround([0, 0, 50], [10, 4], 0, 90, 'xz');
+        expect(quarter.start().toArray()).toEqual([10, 0, 50]);
+        expect(quarter.end().distance([0, 0, 54])).toBeLessThan(1e-12);
+    });
+
+    it('is as long as the ellipse it is a part of', () =>
+    {
+        // Ramanujan gives the perimeter of an ellipse to within 1e-6 at this shape
+        const [a, b] = [10, 4];
+        const perimeter = Math.PI * (3 * (a + b) - Math.sqrt((3 * a + b) * (a + 3 * b)));
+        expect(Curve.ArcAround([0, 0, 0], [a, b], 0, 90).length()).toBeCloseTo(perimeter / 4, 3);
+        expect(Curve.ArcAround([0, 0, 0], [a, b], 0, 180).length()).toBeCloseTo(perimeter / 2, 3);
+    });
+});
