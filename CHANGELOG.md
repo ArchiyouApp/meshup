@@ -146,6 +146,10 @@ versions may contain breaking changes.
 
 ### Fixed
 
+- **Flat faces of 64 corners or more keep closed.** Their triangles had extra points on the outline,
+  which the faces beside them did not have. After that every cut went by the slower route and left
+  lines across flat walls, in `edges()` and in drawings. Seen in the walls of a house with a door in
+  each room.
 - **`Solid.edges()` no longer slows down with every call.** The faces and vertices it read from the
   kernel were left to the garbage collector; they are freed now. Ten calls on a sphere of 18,432
   faces went from 0.7 s for the first and 2.4 s for the later ones to 0.1 s each.

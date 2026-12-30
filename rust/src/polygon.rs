@@ -348,10 +348,8 @@ impl<S: Clone + Send + Sync> Polygon<S> {
 
             // ── No holes: existing spade-based CDT with refinement ──
             use spade::{
-                AngleLimit,
                 ConstrainedDelaunayTriangulation,
                 Point2 as SpadePoint2,
-                RefinementParameters,
                 Triangulation as SpadeTriangulation,
             };
             use geo::coord;
@@ -482,7 +480,7 @@ impl<S: Clone + Send + Sync> Polygon<S> {
             // cross in floating point (slivers, as a plane split leaves them), and bulk_load_cdt()
             // panics on those, which ends a WASM run: skip such an edge instead. The faces are
             // filtered by the ring below, so a skipped edge does not let triangles out.
-            let mut cdt = match ConstrainedDelaunayTriangulation::<SpadePoint2<Real>>::try_bulk_load_cdt(
+            let cdt = match ConstrainedDelaunayTriangulation::<SpadePoint2<Real>>::try_bulk_load_cdt(
                 vertices_spade,
                 edges,
                 |_| {},
@@ -494,32 +492,9 @@ impl<S: Clone + Send + Sync> Polygon<S> {
                 }
             };
 
-            // Refine the CDT only for very large polygons.
-            // For typical user outlines (small/medium rings), refinement can create
-            // excessive triangle counts and hurt editability/export size.
-            // (aspect ratio check retained: compare area to perimeter² to detect slivers)
-            let perimeter: Real = {
-                let mut p: Real = 0.0;
-                for i in 0..all_vertices_2d.len() {
-                    let j = (i + 1) % all_vertices_2d.len();
-                    let dx = all_vertices_2d[j].x - all_vertices_2d[i].x;
-                    let dy = all_vertices_2d[j].y - all_vertices_2d[i].y;
-                    p += (dx * dx + dy * dy).sqrt();
-                }
-                p
-            };
-            // For a circle, area/perimeter² ≈ 1/(4π) ≈ 0.08.
-            // For a very thin polygon, this ratio → 0. Skip refinement for slivers.
-            let compactness = signed_area_2x.abs() / (perimeter * perimeter + crate::float_types::tolerance());
-            const REFINE_MIN_VERTS: usize = 64;
-            if all_vertices_2d.len() >= REFINE_MIN_VERTS && compactness > 1e-6 {
-                let refinement = RefinementParameters::<Real>::new()
-                    .with_angle_limit(AngleLimit::from_deg(5.0))
-                    .keep_constraint_edges()
-                    .exclude_outer_faces(true);
-
-                let _result = cdt.refine(refinement);
-            }
+            // Not refined: refinement adds points of its own, also on the outline, where the faces
+            // beside it do not have them. The mesh is then open, and the next boolean falls back
+            // to BSP, which leaves a flat face in pieces with edges between them.
 
             // Extract triangles back out of Spade and lift to 3D
             let mut final_triangles = Vec::new();
@@ -864,5 +839,25 @@ mod tests {
         let tris = polygon.triangulate();
         assert_eq!(tris.len(), corners.len() - 2);
         assert!(tris.iter().flatten().all(|v| corners.contains(&v.position)));
+    }
+
+    /// However many corners: the faces beside it have no other points on the shared edges.
+    #[test]
+    fn triangulate_adds_no_points() {
+        // a comb: long thin teeth, 4 corners each
+        [4, 16, 40].iter().for_each(|&teeth| {
+            let corners: Vec<Point3<f64>> = (0..teeth)
+                .flat_map(|i| {
+                    let x = i as f64 * 1000.0;
+                    [[x, 0.0], [x, 5000.0], [x + 100.0, 5000.0], [x + 100.0, 0.0]]
+                })
+                .chain([[(teeth - 1) as f64 * 1000.0 + 100.0, -100.0], [0.0, -100.0]])
+                .map(|[x, y]| Point3::new(x, y, 0.0))
+                .collect();
+            let polygon: Polygon<()> = Polygon::new(corners.iter().map(|c| Vertex::new(*c, -Vector3::z())).collect(), None);
+            let tris = polygon.triangulate();
+            assert_eq!(tris.len(), corners.len() - 2, "{teeth} teeth");
+            assert!(tris.iter().flatten().all(|v| corners.contains(&v.position)), "{teeth} teeth");
+        });
     }
 }

@@ -361,4 +361,21 @@ mod tests {
             });
         });
     }
+
+    /// A row of rooms with a door in each: the last door opens the ring of walls, and its
+    /// underside becomes one face of more than 64 corners.
+    #[test]
+    fn walls_with_many_corners_stay_closed() {
+        let rooms = 9;
+        let shell = cuboid([0.0, 0.0, 0.0], [rooms as f64 * 1000.0 + 100.0, 2000.0, 2600.0]);
+        let cut = |wall: Mesh<()>, at: [f64; 3], size: [f64; 3]| {
+            let next = wall.difference(&cuboid(at, size)).reconstruct_ngons();
+            assert!(next.is_manifold(), "open after the cut at {at:?}");
+            next
+        };
+        let x = |i: usize| i as f64 * 1000.0 + 100.0;
+        let walls = (0..rooms).fold(shell, |w, i| cut(w, [x(i), 100.0, -100.0], [900.0, 1800.0, 2800.0]));
+        let doors = (0..rooms).fold(walls, |w, i| cut(w, [x(i) + 100.0, -100.0, -100.0], [700.0, 300.0, 2100.0]));
+        (0..rooms).fold(doors, |w, i| cut(w, [x(i) + 100.0, 1800.0, 900.0], [700.0, 300.0, 1400.0]));
+    }
 }
