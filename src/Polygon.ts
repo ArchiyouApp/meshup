@@ -154,6 +154,16 @@ export class Polygon extends Shape
         return this._polygon.hasHoles();
     }
 
+    /** The interior holes as closed Curves, fresh and scene-less. The kernel keeps them as raw
+     *  vertex loops, and a sweep wants curves it can carry along with the boundary. */
+    holes(): Array<Curve>
+    {
+        return ((this._polygon.holes() as Array<Array<VertexJs>>) ?? [])
+            .map(hole => Polygon._dropClosingDuplicate(hole.map(v => Vertex.from(v))))
+            .filter(hole => hole.length >= 3)
+            .map(hole => Curve.Polyline(hole).close());
+    }
+
     /** Get the polygon's plane */
     plane()
     {
@@ -1290,7 +1300,7 @@ export class Polygon extends Shape
         // Curve.revolve() is @sceneReplace too, but this boundary Curve is a throwaway that was
         // never added to a scene, so nothing gets replaced there — only this Polygon is.
         const profile = this.toCurve();
-        this._holeCurves().forEach( hole => profile.addHole(hole));
+        this.holes().forEach( hole => profile.addHole(hole));
         return profile.revolve(angle, axisStart, axisEnd, segments);
     }
 
@@ -1311,7 +1321,7 @@ export class Polygon extends Shape
         // Curve.sweep() is @sceneReplace too, but this boundary Curve is a throwaway that was
         // never added to a scene, so nothing gets replaced there — only this Polygon is.
         const profile = this.toCurve();
-        this._holeCurves().forEach( hole => profile.addHole(hole));
+        this.holes().forEach( hole => profile.addHole(hole));
         return profile.sweep(path, solid, autoRotate, alignToPath, up, segments);
     }
 
@@ -1402,16 +1412,6 @@ export class Polygon extends Shape
     private _boundaryVertices(): Array<Vertex>
     {
         return Polygon._dropClosingDuplicate(this.vertices().toArray());
-    }
-
-    /** Interior hole rings as closed Curves. The kernel keeps them as raw vertex loops, and a
-     *  sweep wants curves it can carry along with the boundary. */
-    private _holeCurves(): Array<Curve>
-    {
-        return (this._polygon.holes() as Array<Array<VertexJs>> ?? [])
-            .map( hole => Polygon._dropClosingDuplicate(hole.map( v => Vertex.from(v))))
-            .filter( hole => hole.length >= 3)
-            .map( hole => Curve.Polyline(hole).close());
     }
 
     /** A vertex ring without its closing duplicate: a ring can repeat its first vertex at the

@@ -103,6 +103,17 @@ describe('Polygon.holeCount() / hasHoles()', () =>
         const p = new Polygon(SQUARE);
         expect(p.holeCount()).toBe(0);
         expect(p.hasHoles()).toBe(false);
+        expect(p.holes()).toEqual([]);
+    });
+
+    it('gives a hole as a closed Curve', () =>
+    {
+        const p = new Polygon([[0, 0, 0], [10, 0, 0], [10, 10, 0], [0, 10, 0]]);
+        p.addHole([[2, 2, 0], [4, 2, 0], [4, 5, 0], [2, 5, 0]]);
+        const holes = p.holes();
+        expect(holes).toHaveLength(1);
+        expect(holes[0].isClosed()).toBe(true);
+        expect(holes[0].length()).toBeCloseTo(10);
     });
 });
 
