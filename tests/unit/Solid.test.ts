@@ -1,8 +1,9 @@
-import { beforeAll, describe, it, expect } from 'vitest';
+import { beforeAll, describe, it, expect, vi } from 'vitest';
 import { initAsync, ShapeCollection, Mesh } from '../../src/index';
 import { Solid } from '../../src/Solid';
 import { Curve } from '../../src/Curve';
 import { Polygon } from '../../src/Polygon';
+import { MeshJs } from '../../src/wasm/meshup';
 import { SceneNode } from '../../src/SceneNode';
 import { save } from '../../src/utils';
 import { outputDir } from '../helpers/outputs';
@@ -528,6 +529,31 @@ describe('Solid.edges()', () =>
         expect(tri.edges().length).toBe(12);          // only the real cube edges
         expect(tri.edges(10, true).length).toBe(18);  // + the 6 face diagonals
         expect(tri.edges(10, true).group('flat')?.length).toBe(6);
+    });
+
+    it('has the edges of holes in a face', () =>
+    {
+        const plate = Polygon.from([[0, 0, 0], [100, 0, 0], [100, 100, 0], [0, 100, 0]])
+            .addHole([[20, 20, 0], [20, 40, 0], [40, 40, 0], [40, 20, 0]]);
+        const solid = Solid.from(MeshJs.fromPolygons([plate.inner()], {}));
+        const edges = solid.edges();
+        expect(edges.length).toBe(8);
+        expect(edges.group('boundary')?.length).toBe(8);
+        expect(edges.toArray().map(e => Math.round(e.length())).sort((a, b) => a - b)).toEqual([20, 20, 20, 20, 100, 100, 100, 100]);
+    });
+
+    it('frees the faces it reads from the kernel', () =>
+    {
+        // left to the garbage collector they pile up, and every next call gets slower
+        const read = vi.spyOn(MeshJs.prototype, 'polygons');
+        try
+        {
+            Solid.Cube(10).edges();
+            const faces = read.mock.results.flatMap(r => r.value as Array<any>);
+            expect(faces).toHaveLength(6);
+            expect(faces.every(face => face.__wbg_ptr === 0)).toBe(true);
+        }
+        finally { read.mockRestore(); }
     });
 
     it('reconstructNgons() merges coplanar faces back together', () =>

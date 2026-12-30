@@ -146,6 +146,10 @@ versions may contain breaking changes.
 
 ### Fixed
 
+- **`Solid.edges()` no longer slows down with every call.** The faces and vertices it read from the
+  kernel were left to the garbage collector; they are freed now. Ten calls on a sphere of 18,432
+  faces went from 0.7 s for the first and 2.4 s for the later ones to 0.1 s each.
+
 - **The normals of a moved solid.** A move along a face's normal could turn that normal around, so
   the flat end of a cylinder or the top of a drilled beam was drawn dark. The shape itself was right.
 - **A projection comes in the same pieces every time.** The same drawing came as 5, 6 or 7 lines,

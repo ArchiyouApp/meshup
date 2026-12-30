@@ -586,10 +586,10 @@ export class Solid extends Shape
         const key = (p: Point) =>
             `${Math.round(p.x * QUANT)},${Math.round(p.y * QUANT)},${Math.round(p.z * QUANT)}`;
 
-        type EdgeRecord = { a: Point, b: Point, normals: Array<Vector> };
+        type EdgeRecord = { a: Point, b: Point, normals: Array<Vector3Js> };
         const found = new Map<string, EdgeRecord>();
 
-        const addRing = (ring: Array<Point>, normal: Vector) =>
+        const addRing = (ring: Array<Point>, normal: Vector3Js) =>
         {
             const n = ring.length;
             if (n < 2) { return; }
@@ -610,13 +610,20 @@ export class Solid extends Shape
             }
         };
 
-        this.polygons().toArray().forEach(poly =>
+        // Straight from the kernel, and everything it hands out freed once read: these are copies
+        // of ours, and leaving them to the garbage collector made every next call slower.
+        const normals = ((this.inner()?.polygons() ?? []) as Array<PolygonJs>).map(poly =>
         {
-            const normal = poly.normal();
+            const plane = poly.plane();
+            const normal = plane.normal();
+            plane.free();
 
-            // vertices() sometimes repeats the first vertex at the end; the modulo wrap in
+            // [x, y, z, nx, ny, nz] per vertex, which takes one call for the whole ring
+            const flat = poly.toArray();
+            const verts = Array.from({ length: flat.length / 6 }, (_, i) => new Point(flat[i * 6], flat[i * 6 + 1], flat[i * 6 + 2]));
+
+            // The ring sometimes repeats the first vertex at the end; the modulo wrap in
             // addRing already closes the ring, so drop it to avoid a zero-length edge.
-            const verts = poly.vertices().toArray().map(v => new Point(v));
             if (verts.length > 1 && verts[0].distance(verts[verts.length - 1]) < TOLERANCE)
             {
                 verts.pop();
@@ -624,8 +631,18 @@ export class Solid extends Shape
             addRing(verts, normal);
 
             // Hole rings bound the face too, so their edges are real edges.
-            const holes = (poly.inner()?.holes() ?? []) as Array<Array<VertexJs>>;
-            holes.forEach(hole => addRing(hole.map(v => new Point(Vertex.from(v))), normal));
+            const holes = (poly.hasHoles() ? poly.holes() : []) as Array<Array<VertexJs>>;
+            holes.forEach(hole => addRing(hole.map(v =>
+            {
+                const position = v.position();
+                const point = new Point(position.x, position.y, position.z);
+                position.free();
+                v.free();
+                return point;
+            }), normal));
+
+            poly.free();
+            return normal;
         });
 
         const edges: Array<Curve> = [];
@@ -644,7 +661,7 @@ export class Solid extends Shape
                 {
                     for (let j = i + 1; j < rec.normals.length; j++)
                     {
-                        maxAngle = Math.max(maxAngle, rec.normals[i].angle(rec.normals[j]));
+                        maxAngle = Math.max(maxAngle, deg(rec.normals[i].angle(rec.normals[j])));
                     }
                 }
                 group = (maxAngle > featureAngle) ? 'crease' : 'flat';
@@ -660,6 +677,8 @@ export class Solid extends Shape
             }
             catch (e) { /* zero-length after quantisation — skip */ }
         });
+
+        normals.forEach(normal => normal.free());
 
         const collection = new ShapeCollection<Curve>(...edges);
         Object.entries(groups).forEach(([name, shapes]) =>
