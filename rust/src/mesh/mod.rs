@@ -64,6 +64,7 @@ pub mod bvh;
 pub mod edge_projection;
 pub mod hlr;
 pub mod reconstruct;
+mod sheets;
 
 #[cfg(feature = "chull")]
 pub mod convex_hull;

@@ -146,6 +146,12 @@ versions may contain breaking changes.
 
 ### Fixed
 
+- **A cut whose side lies in a slanted plane of the solid left a sheet of no thickness there.**
+  Rounding puts the two planes some 1e-13 apart, and what lay between them stayed. A pocket down to
+  the far side of a turned plate kept a skin over its opening, and after a slot along a slanted end
+  the next cut could lose most of the solid without an error (17 million mm³ became 167 thousand).
+  After every boolean, faces that lie against each other with nothing in between are now taken away.
+
 - **A collection can take more than some 100,000 shapes at once.** `collection.add(shapes)` stopped
   with "Maximum call stack size exceeded", as did `new ShapeCollection(shapes)`.
 

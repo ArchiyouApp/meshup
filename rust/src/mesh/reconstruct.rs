@@ -15,6 +15,7 @@
 
 use crate::float_types::{Real, tolerance};
 use crate::mesh::Mesh;
+use crate::mesh::sheets::remove_sheets;
 use crate::polygon::Polygon;
 use crate::vertex::Vertex;
 use nalgebra::{Point3, Vector3};
@@ -22,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt::Debug;
 
 /// Group key: quantised plane (normal xyz + offset) plus a metadata index.
-type GroupKey = (i64, i64, i64, i64, usize);
+pub(super) type GroupKey = (i64, i64, i64, i64, usize);
 
 impl<S: Clone + Send + Sync + Debug + PartialEq> Mesh<S> {
     /// Merge coplanar, edge-adjacent triangular faces back into n-gons.
@@ -73,6 +74,9 @@ impl<S: Clone + Send + Sync + Debug + PartialEq> Mesh<S> {
             }
         }
 
+        // ---- 1b. A boolean may leave two faces against each other with nothing in between ----
+        remove_sheets(&mut groups, &positions, eps);
+
         // ---- 2. Per group: connected components → boundary loop → n-gon ----
         // A component becomes one n-gon when its boundary is a single loop; otherwise it keeps
         // its triangles. Every boundary edge is shared with a face of another plane.
@@ -83,8 +87,12 @@ impl<S: Clone + Send + Sync + Debug + PartialEq> Mesh<S> {
             boundary: Option<Vec<usize>>,
         }
         let metas = &metas;
-        let mut comps: Vec<Comp<S>> = groups
-            .iter()
+        // By plane, not in the order of the hash map: that differs from build to build, and with it
+        // the order of the faces and of the parts a solid falls into.
+        let mut planes: Vec<_> = groups.iter().collect();
+        planes.sort_unstable_by_key(|(gkey, _)| **gkey);
+        let mut comps: Vec<Comp<S>> = planes
+            .into_iter()
             .flat_map(|(gkey, (normal, tris))| {
                 connected_components(tris).into_iter().map(move |comp| {
                     let comp_tris: Vec<[usize; 3]> = comp.iter().map(|&i| tris[i]).collect();
@@ -120,7 +128,7 @@ impl<S: Clone + Send + Sync + Debug + PartialEq> Mesh<S> {
                         .map(|(_, &v)| v)
                         .collect();
                     // the n-gon, when it triangulates back to the component's area: whether
-                    // it does can depend on where its loop starts, which is a hash map's order
+                    // it does can depend on where its loop starts
                     (cleaned.len() >= 3 && same_area(&cleaned, &c.tris, &positions, &c.normal, eps)).then_some(cleaned)
                 })
                 .collect();
@@ -159,7 +167,7 @@ impl<S: Clone + Send + Sync + Debug + PartialEq> Mesh<S> {
 }
 
 /// Connected components of a triangle list, adjacency via shared undirected edges.
-fn connected_components(tris: &[[usize; 3]]) -> Vec<Vec<usize>> {
+pub(super) fn connected_components(tris: &[[usize; 3]]) -> Vec<Vec<usize>> {
     // edge -> triangle indices sharing it
     let mut edge_tris: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
     for (ti, t) in tris.iter().enumerate() {
@@ -224,8 +232,8 @@ fn boundary_loop(tris: &[[usize; 3]]) -> Option<Vec<usize>> {
         return None;
     }
 
-    // Walk from an arbitrary boundary vertex.
-    let start = *next.keys().next()?;
+    // Walk from the first boundary vertex.
+    let start = *next.keys().min()?;
     let mut loop_idx = vec![start];
     let mut cur = *next.get(&start)?;
     while cur != start {
@@ -304,7 +312,7 @@ mod tests {
 
     /// Two walls meeting at a corner, one with a window and one with a door: the merged faces
     /// must keep the vertices that other faces end at, or the union is no longer closed and the
-    /// next boolean falls back to BSP. Repeated, because the result depends on hash order.
+    /// next boolean falls back to BSP.
     #[test]
     fn union_of_cut_walls_stays_closed() {
         (0..20).for_each(|_| {
