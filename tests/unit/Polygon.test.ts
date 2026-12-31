@@ -678,11 +678,12 @@ describe('Polygon.difference() / subtract()', () =>
         expect(pl.area()).toBeCloseTo(10000, 0);
     });
 
-    it('warns and keeps the polygon when the cutter lies fully inside (use addHole)', () =>
+    it('leaves a hole when the cutter lies fully inside', () =>
     {
         const pl = box();
         pl.difference(Curve.Rect(20, 20, [50, 50, 0])); // interior, no boundary contact
-        expect(pl.area()).toBeCloseTo(10000, 0);        // no boundary area removed
+        expect(pl.holeCount()).toBe(1);
+        expect(pl.area()).toBeCloseTo(10000 - 400, 6);
     });
 
     it('throws on a non-shape cutter', () =>

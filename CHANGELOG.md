@@ -146,6 +146,11 @@ versions may contain breaking changes.
 
 ### Fixed
 
+- **Flat faces keep their holes, and a cut inside one makes a hole.** `Polygon.difference()` /
+  `subtract()` left the polygon whole when the cutter lay inside it, and any boolean dropped the
+  holes there were. `intersection()` and `union()` take holes along too, as do `copy()`, `extrude()`
+  and `toMesh()`, and `area()` leaves them out. A polygon now keeps the way it faces in a boolean.
+
 - **A cut whose side lies in a slanted plane of the solid left a sheet of no thickness there.**
   Rounding puts the two planes some 1e-13 apart, and what lay between them stayed. A pocket down to
   the far side of a turned plate kept a skin over its opening, and after a slot along a slanted end

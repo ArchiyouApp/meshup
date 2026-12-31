@@ -18,10 +18,12 @@ import { Solid } from './Solid';
 import { Curve } from './Curve';
 import { Bbox } from './Bbox';
 import { OBbox } from './OBbox';
-import { PolygonJs, VertexJs } from './wasm/meshup';
+import { MeshJs, PolygonJs, VertexJs } from './wasm/meshup';
 import { Style } from './Style';
 import { uuid } from './utils';
 import { sceneAdd, sceneReplace, sceneUpdate, sceneCarry } from './sceneDecorators';
+import { combineFlatRegions } from './flatRegions';
+import type { FlatRegion, FlatRegionOperation } from './flatRegions';
 import { alignShapeByPoints } from './alignByPoints';
 import type { AlignPoints } from './alignByPoints';
 
@@ -158,10 +160,7 @@ export class Polygon extends Shape
      *  vertex loops, and a sweep wants curves it can carry along with the boundary. */
     holes(): Array<Curve>
     {
-        return ((this._polygon.holes() as Array<Array<VertexJs>>) ?? [])
-            .map(hole => Polygon._dropClosingDuplicate(hole.map(v => Vertex.from(v))))
-            .filter(hole => hole.length >= 3)
-            .map(hole => Curve.Polyline(hole).close());
+        return this._rings().holes.map(hole => Curve.Polyline(hole).close());
     }
 
     /** Get the polygon's plane */
@@ -359,6 +358,7 @@ export class Polygon extends Shape
         const verts = vertList.map(v => v.inner());
         const p = new Polygon(vertList);
         p._polygon = new PolygonJs(verts, {});
+        ((this._polygon.holes() as Array<Array<VertexJs>>) ?? []).forEach(hole => p._polygon.addHole(hole));
         p.style.merge(this.style.explicitData() as any);
         p.metadata = { ...this.metadata };
 
@@ -518,30 +518,25 @@ export class Polygon extends Shape
         return undefined; 
     }
 
-    /** Area using triangle-fan cross-product method (works for planar polygons in 3D) */
+    /** Area in the plane of this polygon, its interior holes taken off */
     area(): number
     {
-        const verts = this.vertices().toArray();
-        const n = verts.length;
-        if (n < 3) return 0;
-        const v0 = verts[0];
-        let ax = 0, ay = 0, az = 0;
-        for (let i = 1; i < n - 1; i++)
+        const areaOf = (ring: Array<Vertex>): number =>
         {
-            const a = verts[i], b = verts[i + 1];
-            const ux = a.x - v0.x, uy = a.y - v0.y, uz = a.z - v0.z;
-            const vx = b.x - v0.x, vy = b.y - v0.y, vz = b.z - v0.z;
-            ax += uy * vz - uz * vy;
-            ay += uz * vx - ux * vz;
-            az += ux * vy - uy * vx;
-        }
-        // TODO: move this to csgrs 
-        // TODO: subtract holes?
-
-        return 0.5 * Math.sqrt(ax * ax + ay * ay + az * az);
+            // twice the area as a vector: the cross products of a fan from the first corner
+            const [first, ...rest] = ring;
+            const [x, y, z] = rest.slice(1).reduce(([sx, sy, sz], b, i) =>
+            {
+                const a = rest[i];
+                const [ux, uy, uz] = [a.x - first.x, a.y - first.y, a.z - first.z];
+                const [vx, vy, vz] = [b.x - first.x, b.y - first.y, b.z - first.z];
+                return [sx + uy * vz - uz * vy, sy + uz * vx - ux * vz, sz + ux * vy - uy * vx];
+            }, [0, 0, 0]);
+            return 0.5 * Math.hypot(x, y, z);
+        };
+        const { outline, holes } = this._rings();
+        return holes.reduce((left, hole) => left - areaOf(hole), areaOf(outline));
     }
-
-
 
     //// MUTATIONS (return this for chaining) ////
 
@@ -562,8 +557,9 @@ export class Polygon extends Shape
     /** Add a hole defined by an array of PointLike vertices */
     addHole(holeVertices: Array<PointLike | Vertex>): this
     {
-        const verts: VertexJs[] = holeVertices.map(v => Point.from(v).toVertexJs()
-        );
+        // with the normal of the polygon: a corner without one takes no light (see polygonFromPositions)
+        const normal = this.normal().toVector3Js();
+        const verts: VertexJs[] = holeVertices.map(v => new VertexJs(Point.from(v).toPoint3Js(), normal));
         this._polygon.addHole(verts);
         return this;
     }
@@ -867,19 +863,17 @@ export class Polygon extends Shape
 
     /**
      * Subtract a closed cutter — a closed Curve, a Polygon, or every shape in a
-     * ShapeCollection — from this polygon (2D boolean difference). The cut runs on this
-     * polygon's boundary curve (the same robust rust curve-boolean that split() uses) and
-     * is applied in place; returns `this`.
+     * ShapeCollection — from this polygon (2D boolean difference). Applied in place; returns `this`.
      *
-     *  - A cutter that bites into the boundary leaves a notched polygon (one piece).
-     *  - A band-like cutter that crosses the whole polygon splits it; the largest piece is
-     *    kept (with a warning) — use split() when you want every piece.
-     *  - A cutter that lies fully inside the polygon is not a boundary op and removes no
-     *    area: use addHole() for an interior hole (a warning points this out).
+     *  - A cutter that bites into the boundary leaves a notched polygon.
+     *  - A cutter that lies fully inside leaves a hole.
+     *  - A cutter that severs the polygon leaves several pieces; the largest is kept (with a
+     *    warning). Use split() when you want every piece.
      *
-     * The cutter must be planar; it is projected onto this polygon's plane first, so a cutter
-     * drawn on a parallel/coincident plane still works. A missing/degenerate/failed cut leaves
-     * the polygon unchanged (with a warning). Interior holes on this polygon are dropped.
+     * Holes of this polygon stay, and a hole in the cutter leaves what is in it. The cutter must be
+     * planar; it is projected onto this polygon's plane first, so a cutter drawn on a parallel plane
+     * still works. A cutter that misses, or that leaves nothing, leaves the polygon unchanged (with
+     * a warning).
      *
      * @param other Closed Curve, Polygon, or ShapeCollection of them.
      */
@@ -898,14 +892,13 @@ export class Polygon extends Shape
         }
 
         const before = this.area();
-        const pieces = this._difference(other);
+        const pieces = this._regionBoolean(other, 'difference');
         if (!pieces) { return this; } // unchanged — a warning was already emitted
 
         const total = pieces.reduce((s, p) => s + p.area(), 0);
         if (pieces.length === 1 && Math.abs(total - before) <= Math.max(TOLERANCE, before * 1e-6))
         {
-            console.warn('Polygon.difference(): the cutter removed no area — it misses the polygon or lies fully inside it. '
-                       + 'For an interior hole use addHole(). Returning unchanged.');
+            console.warn('Polygon.difference(): the cutter removed no area: it misses the polygon. Returning unchanged.');
             return this;
         }
         if (pieces.length > 1)
@@ -928,16 +921,15 @@ export class Polygon extends Shape
     /**
      * Keep only the area this polygon shares with another closed shape (planar boolean AND).
      *
-     * Polygons are flat, so there is no solid boolean to fall back on: the operation runs on
-     * the boundary curves, exactly like difference(). The other shape must be closed and
-     * planar; it is projected onto this polygon's plane first, so a shape drawn on a
+     * Runs in the plane of this polygon, holes included, exactly like difference(). The other
+     * shape must be closed and planar; it is projected onto this polygon's plane first, so a shape drawn on a
      * parallel/coincident plane still works.
      *
      * NON-REPLACING: this Polygon is left exactly as it is; the shared area comes back as a NEW
      * Polygon that is added to the active layer, so it is visible without an explicit
      * addToScene(). Mark this Polygon tmp() to keep the result out of the scene. When the shapes
      * do not overlap, or the boolean fails, the result is an unchanged copy and a warning is
-     * emitted. Interior holes on this polygon are dropped.
+     * emitted.
      *
      * One shared area comes back as a Polygon, several separate ones as a ShapeCollection with a
      * Polygon for each: isShapeCollection() tells which.
@@ -956,7 +948,7 @@ export class Polygon extends Shape
             {
                 throw new Error('Polygon::intersection(): supply a closed Curve, a Polygon, or a ShapeCollection of them.');
             }
-            const shared = left.map(piece => piece._boundaryBoolean(o, 'intersection'));
+            const shared = left.map(piece => piece._regionBoolean(o, 'intersection'));
             // nothing shared at all leaves them as they were (a warning was already emitted)
             return shared.some(s => s) ? shared.flatMap(s => s ?? []) : left;
         }, [this]);
@@ -972,7 +964,7 @@ export class Polygon extends Shape
     }
 
     /**
-     * Merge another closed shape into this polygon (planar boolean OR). Same boundary-curve
+     * Merge another closed shape into this polygon (planar boolean OR). Same
      * contract as intersection(): closed + planar operand, projected onto this polygon's plane,
      * mutates in place and returns `this`. Shapes that do not touch cannot merge into one
      * polygon — the largest region is kept and a warning is emitted.
@@ -993,7 +985,7 @@ export class Polygon extends Shape
             throw new Error('Polygon::union(): supply a closed Curve, a Polygon, or a ShapeCollection of them.');
         }
 
-        const pieces = this._boundaryBoolean(other, 'union');
+        const pieces = this._regionBoolean(other, 'union');
         if (!pieces) { return this; } // unchanged — a warning was already emitted
 
         if (pieces.length > 1)
@@ -1003,35 +995,17 @@ export class Polygon extends Shape
         return this._keepPiece(pieces, false);
     }
 
-    /** Boundary-curve difference for a single closed cutter. Returns the resulting polygon
-     *  piece(s), or null when the cutter is unusable / the boolean failed / produced nothing.
-     *  Mirrors split()'s closed-cutter branch but does not require the result to be ≥2 pieces.
+    /** Planar boolean between this polygon and another closed shape, holes of both included.
+     *  Returns the resulting polygon piece(s), or null when the operand is unusable or nothing
+     *  is left (a warning was then already emitted).
      *  Internal: skips scene management (no @scene* decorators fire) so it's safe to compose
      *  inside other ops. */
-    private _difference(other: Curve | Polygon): Array<Polygon> | null
-    {
-        return this._boundaryBoolean(other, 'difference');
-    }
-
-    /** Planar boolean between this polygon and another closed shape, done on the boundary
-     *  curves (polygons are flat, so there is no solid boolean to fall back on). Returns the
-     *  resulting polygon piece(s), or null when the operand is unusable / the boolean failed /
-     *  produced nothing.
-     *  Internal: skips scene management (no @scene* decorators fire) so it's safe to compose
-     *  inside other ops. */
-    private _boundaryBoolean(other: Curve | Polygon, op: 'difference' | 'intersection' | 'union'): Array<Polygon> | null
+    private _regionBoolean(other: Curve | Polygon, op: FlatRegionOperation): Array<Polygon> | null
     {
         const label = `Polygon.${op}()`;
 
-        if (this.hasHoles())
-        {
-            console.warn(`${label}: polygon has interior holes; only the outer boundary is used and holes are dropped.`);
-        }
-
-        // The other operand as a closed Curve. A Polygon operand uses its closed boundary.
-        const spine = (other instanceof Polygon)
-            ? Curve.Polyline(other.vertices().toArray()).close()
-            : other;
+        // The outline of the other operand as a closed Curve
+        const spine = (other instanceof Polygon) ? Curve.Polyline(other._boundaryVertices()).close() : other;
 
         if (!spine.isClosed())
         {
@@ -1049,69 +1023,31 @@ export class Polygon extends Shape
             return null;
         }
 
-        // Project the cutter onto this polygon's plane so the boolean operands are coplanar
-        // (works on any plane, not just XY). Matches split()'s projection.
-        const normal = this.normal().normalize();
-        const planePt = this.center();
-        const project = (p: Point): Point =>
+        const points = (ring: Array<Vertex>): Array<Point> => ring.map(v => v.toPoint());
+        const region = (rings: { outline: Array<Vertex>, holes: Array<Array<Vertex>> }): FlatRegion =>
+            ({ outline: points(rings.outline), holes: rings.holes.map(points) });
+        const theirs = (other instanceof Polygon)
+            ? region(other._rings())
+            : { outline: Polygon._dropClosingDuplicate(spine.tessellate()), holes: [] };
+        if (theirs.outline.length < 3)
         {
-            const d = p.toVector().subtract(planePt.toVector()).dot(normal.inner());
-            return new Point(p.x - normal.x * d, p.y - normal.y * d, p.z - normal.z * d);
-        };
-        const knifePts = spine.tessellate().map(project);
-        const knife = Curve.Polyline(knifePts).close();
-
-        // Reseam the boundary so its start/join vertex sits far from the cutter. The rust
-        // curve-boolean returns the *intersection* (wrong) when the cutter overlaps the closed
-        // boundary's seam vertex — a deterministic degeneracy at the curve's parameter join.
-        // Starting the boundary at the vertex farthest from the cutter centroid keeps the seam
-        // clear of the cut. (This polygon's boundary as a closed, planar Curve, as split() does.)
-        let bverts = this.vertices().toArray();
-        // vertices() repeats the first vertex at the end (the closed loop); drop it so the
-        // reseam rotation below doesn't leave a zero-length segment mid-boundary (which makes
-        // Curve.close() fail with "No connection found to create a compound curve").
-        if (bverts.length > 1)
-        {
-            const f = bverts[0], l = bverts[bverts.length - 1];
-            if (Math.abs(f.x - l.x) < TOLERANCE && Math.abs(f.y - l.y) < TOLERANCE && Math.abs(f.z - l.z) < TOLERANCE)
-            {
-                bverts = bverts.slice(0, -1);
-            }
+            console.warn(`${label}: the other shape has no area. Returning unchanged.`);
+            return null;
         }
-        const c = knifePts.reduce((a, p) => ({ x: a.x + p.x, y: a.y + p.y, z: a.z + p.z }), { x: 0, y: 0, z: 0 });
-        const n = knifePts.length || 1;
-        const cx = c.x / n, cy = c.y / n, cz = c.z / n;
-        let seam = 0, farDist = -1;
-        bverts.forEach((v, i) =>
+
+        const left = combineFlatRegions(region(this._rings()), theirs, op, this.normal());
+        if (left.length === 0)
         {
-            const d = (v.x - cx) ** 2 + (v.y - cy) ** 2 + (v.z - cz) ** 2;
-            if (d > farDist) { farDist = d; seam = i; }
+            console.warn(`${label}: ${op === 'intersection' ? 'the shapes share no area' : 'nothing is left of the polygon'}. Returning unchanged.`);
+            return null;
+        }
+        return left.map(({ outline, holes }) =>
+        {
+            const piece = new Polygon(outline);
+            holes.forEach(hole => piece.addHole(hole));
+            piece.style.merge(this.style.explicitData() as any); // each piece looks like this polygon
+            return piece;
         });
-        const reseamed = [...bverts.slice(seam), ...bverts.slice(0, seam)];
-        const boundary = Curve.Polyline(reseamed).close();
-
-        const result = (op === 'difference') ? boundary.difference(knife)
-                     : (op === 'intersection') ? (boundary._intersections(knife)?.checkSingle() ?? null)
-                     :                           boundary.union(knife);
-        if (result === null || result === undefined)
-        {
-            console.warn(`${label}: the boundary boolean failed. Returning unchanged.`);
-            return null;
-        }
-        const regionCurves = (result instanceof Curve) ? [result] : (result as ShapeCollection<Curve>).toArray();
-        const pieces = regionCurves
-            .map(c => c.toPolygon())
-            .filter((p): p is Polygon => p !== undefined);
-
-        if (pieces.length === 0)
-        {
-            console.warn(`${label}: no valid polygon piece could be built from the result. Returning unchanged.`);
-            return null;
-        }
-
-        // Preserve this polygon's styling on each piece.
-        pieces.forEach(p => p.style.merge(this.style.explicitData() as any));
-        return pieces;
     }
 
     /** From a set of split pieces, keep the largest (or smallest) by area, applying it in
@@ -1213,7 +1149,7 @@ export class Polygon extends Shape
     //// 3D OPERATIONS ////
 
     /**
-     * Extrude this polygon into a closed solid Solid.
+     * Extrude this polygon into a closed solid Solid. Interior holes go through it.
      * @param length     Distance to extrude.
      * @param direction  Direction vector (default: polygon normal).
      */
@@ -1253,7 +1189,29 @@ export class Polygon extends Shape
         const along = dir.dot(normal);
         const oriented = along < 0 ? faces.map(f => [...f].reverse()) : faces;
 
-        return Solid.fromPolygons(oriented);
+        if (!this.hasHoles()) { return Solid.fromPolygons(oriented); }
+
+        // The holes: a ring in either cap, and walls of their own. They run the other way round
+        // than the outline, so that their walls face the hole.
+        const holes = this._rings().holes.map(hole =>
+            new Polygon(hole).normal().dot(normal) > 0 ? [...hole].reverse() : hole);
+        const lifted = (ring: Array<Vertex>): Array<Point> => ring.map(p => new Point(p.x + dir.x, p.y + dir.y, p.z + dir.z));
+        const holeWalls = holes.flatMap(hole =>
+        {
+            const above = lifted(hole);
+            return hole.map((p, i): Array<PointLike> =>
+            {
+                const j = (i + 1) % hole.length;
+                return along < 0 ? [above[i], above[j], hole[j], p] : [p, hole[j], above[j], above[i]];
+            });
+        });
+        const [bottomCap, topCap, ...walls] = [...oriented, ...holeWalls].map(face => new Polygon(face));
+        holes.forEach(hole =>
+        {
+            bottomCap.addHole(hole);
+            topCap.addHole(lifted(hole));
+        });
+        return Solid.from(MeshJs.fromPolygons([bottomCap, topCap, ...walls].map(face => face._polygon), {}));
     }
 
     /**
@@ -1287,7 +1245,7 @@ export class Polygon extends Shape
      *
      * The boundary is a closed curve, so a full turn gives a watertight solid and a partial
      * one is shut with a flat cap at either end (see Curve.revolve()). Interior holes are
-     * carried across and revolved into a cavity — unlike extrude(), which drops them.
+     * carried across and revolved into a cavity.
      *
      * @param angle      Sweep in degrees, negative to sweep the other way. Default 360.
      * @param axisStart  Axis base point — or the axis direction, when `axisEnd` is left out.
@@ -1414,10 +1372,21 @@ export class Polygon extends Shape
         return Polygon._dropClosingDuplicate(this.vertices().toArray());
     }
 
+    /** The outline of this polygon and its interior holes, as open rings */
+    private _rings(): { outline: Array<Vertex>, holes: Array<Array<Vertex>> }
+    {
+        return {
+            outline: this._boundaryVertices(),
+            holes: ((this._polygon.holes() as Array<Array<VertexJs>>) ?? [])
+                .map(hole => Polygon._dropClosingDuplicate(hole.map(v => Vertex.from(v))))
+                .filter(hole => hole.length >= 3),
+        };
+    }
+
     /** A vertex ring without its closing duplicate: a ring can repeat its first vertex at the
      *  end to close the loop, and the zero-length segment that leaves behind makes
      *  Curve.close() fail with "No connection found to create a compound curve". */
-    private static _dropClosingDuplicate(verts: Array<Vertex>): Array<Vertex>
+    private static _dropClosingDuplicate<P extends { x: number, y: number, z: number }>(verts: Array<P>): Array<P>
     {
         if (verts.length > 1)
         {
@@ -1434,7 +1403,9 @@ export class Polygon extends Shape
     @sceneCarry
     toMesh(): Solid
     {
-        return Solid.fromPolygons([this.vertices().toArray()]);
+        if (!this.hasHoles()) { return Solid.fromPolygons([this.vertices().toArray()]); }
+        // a copy: the kernel takes over the polygon it makes a mesh of
+        return Solid.from(MeshJs.fromPolygons([this._copy()._polygon], {}));
     }
 
     async toGLTF(up: Axis = 'z'): Promise<string | undefined>
