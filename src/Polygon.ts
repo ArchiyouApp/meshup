@@ -9,6 +9,7 @@ import type { PointLike, Axis, OrientationXY } from './types';
 import { isPointLike, isAxis } from './types';
 import { rad, shortestArcAxisAngle, primaryOrthoXYAngle, svgDocument } from './utils';
 import { TOLERANCE } from './constants';
+import { getQuality } from './quality';
 import { Shape } from './Shape';
 import { Point } from './Point';
 import { Vector } from './Vector';
@@ -22,6 +23,7 @@ import { MeshJs, PolygonJs, VertexJs } from './wasm/meshup';
 import { Style } from './Style';
 import { uuid } from './utils';
 import { sceneAdd, sceneReplace, sceneUpdate, sceneCarry } from './sceneDecorators';
+import { offsetFlatRegion } from './flatOffset';
 import { combineFlatRegions } from './flatRegions';
 import type { FlatRegion, FlatRegionOperation } from './flatRegions';
 import { alignShapeByPoints } from './alignByPoints';
@@ -579,49 +581,31 @@ export class Polygon extends Shape
     }
 
     /**
-     * Offset this polygon's boundary by `distance` (positive = outward, negative = inward).
+     * Offset this polygon by `distance`: positive grows it, so its holes get smaller, negative
+     * shrinks it, so they get bigger. Applied in place; returns `this`.
      *
-     * Polygons have no native offset, so we route through Curve: the boundary is
-     * converted to a closed planar Curve, offset there, then converted back to a
-     * Polygon. Returns null when the offset fails or degenerates.
+     *  - A hole that has no room left closes, and holes that meet become one.
+     *  - Shrinking can leave several pieces; the largest is kept (with a warning).
+     *  - When nothing is left the polygon stays as it was, and the answer is null (with a warning).
      *
      * @param distance    Offset distance; positive grows the polygon, negative shrinks it.
-     * @param cornerType  How to treat convex corners (passed through to Curve.offset).
+     * @param cornerType  What becomes of a corner that opens up: `'sharp'` keeps it a point, `'round'`
+     *                    makes it an arc in facets, `'smooth'` only where the point would be far off.
      */
     @sceneUpdate
     offset(distance: number, cornerType: 'sharp' | 'round' | 'smooth' = 'sharp'): this | null
     {
-        // TODO: offset interior holes too (inward, with negated distance)
-        if (this.hasHoles())
+        const left = offsetFlatRegion(this._region(), distance, cornerType, getQuality().curveChordTolerance, this.normal());
+        if (left.length === 0)
         {
-            console.warn('Polygon.offset(): interior holes are not yet offset; only the outer boundary is processed.');
-        }
-
-        const boundary = Curve.Polyline(this.vertices().toArray()).close();
-        const offsetCurve = boundary.offset(distance, cornerType);
-        if (!offsetCurve)
-        {
-            console.warn('Polygon.offset(): Curve.offset() failed; polygon left unchanged.');
+            console.warn(`Polygon.offset(): nothing is left of the polygon at a distance of ${distance}; polygon left unchanged.`);
             return null;
         }
-
-        let pts = offsetCurve.points();
-        // A closed curve repeats its start point at the end — drop the duplicate.
-        if (pts.length > 1 && pts[0].equals(pts[pts.length - 1]))
+        if (left.length > 1)
         {
-            pts = pts.slice(0, -1);
+            console.warn(`Polygon.offset(): the polygon falls apart into ${left.length} pieces; keeping the largest.`);
         }
-        if (pts.length < 3)
-        {
-            console.warn(`Polygon.offset(): offset produced ${pts.length} vertices (<3); polygon left unchanged.`);
-            return null;
-        }
-
-        // Mutate in place: replace the inner PolygonJs with the offset boundary.
-        // `style` lives on the Shape base and is preserved untouched.
-        const verts: VertexJs[] = pts.map(p => Point.from(p).toVertexJs());
-        this._polygon = polygonFromPositions(verts);
-        return this;
+        return this._keepPiece(left.map(region => this._pieceOf(region)), false);
     }
 
     /** Build a large closed region covering one side of an open spine polyline (used by
@@ -635,7 +619,7 @@ export class Polygon extends Shape
      *  @param far       Offset of the outer edge (large enough to cover the polygon).
      *  @param side      +1 or -1 — which side of the spine the region covers.
      */
-    private _buildSideRegion(spinePts: Array<Point>, normal: Vector, near: number, far: number, side: number): Curve
+    private _buildSideRegion(spinePts: Array<Point>, normal: Vector, near: number, far: number, side: number): Array<Point>
     {
         const pts = spinePts.map(p => p.copy());
 
@@ -666,10 +650,8 @@ export class Polygon extends Shape
         const outerStart = offsetPt(pts[0], perpAt(0), far);
 
         // Closed loop: forward along the inner (cut) edge, then across to the far boundary.
-        // Drop collinear intermediate points — consecutive collinear segments make curvo's
-        // curve boolean flaky, and a straight cut should reduce to a clean 4-corner region.
-        const loop = this._dropCollinear([...inner, outerEnd, outerStart], far * 1e-6);
-        return Curve.Polyline(loop).close();
+        // A straight cut reduces to a clean 4-corner region.
+        return this._dropCollinear([...inner, outerEnd, outerStart], far * 1e-6);
     }
 
     /** Remove points that lie on the straight segment between their (cyclic) neighbours,
@@ -698,13 +680,12 @@ export class Polygon extends Shape
     /**
      * Split this polygon into two (or more) polygons with a cutting Curve or Polygon.
      *
-     * The actual cutting is done by the robust Rust-layer curve boolean:
+     * Holes stay: a cut beside one leaves it in its piece, a cut through one opens it.
+     *
      *  - An OPEN cutter (a line/curve that crosses the polygon) is turned into two large
      *    half-plane regions, one on each side of the cut, and the polygon is intersected
-     *    with each — yielding one clean piece per side. This avoids relying on a single
-     *    boolean to "fall apart" into two, which the underlying curve boolean does not do
-     *    reliably for axis-aligned cuts. The cut is extended past both ends so it only has
-     *    to *pass through* the polygon, not reach its edges exactly.
+     *    with each. The cut is extended past both ends so it only has to *pass through* the
+     *    polygon, not reach its edges exactly.
      *  - A CLOSED cutter (closed Curve or Polygon) is subtracted directly; if it spans the
      *    polygon like a band, the result naturally falls into multiple pieces.
      *
@@ -744,27 +725,46 @@ export class Polygon extends Shape
             console.warn('Polygon.split(): gap must be >= 0. Returning null.');
             return null;
         }
-        if (this.hasHoles())
+        const pieces = (other instanceof Polygon || other.isClosed())
+            ? this._regionBoolean(other, 'difference', 'Polygon.split()')
+            : this._sidesOf(other, gap);
+        if (!pieces) { return null; } // a warning was already emitted
+
+        if (pieces.length < 2)
         {
-            console.warn('Polygon.split(): polygon has interior holes; only the outer boundary is split and holes are dropped.');
+            console.warn('Polygon.split(): the cutter does not fully cross the polygon, so it was not split. '
+                       + 'Make sure the split Curve passes all the way through the polygon. Returning null.');
+            return null;
         }
 
-        // This polygon's boundary as a closed, planar Curve (same route used by offset()).
-        const boundary = Curve.Polyline(this.vertices().toArray()).close();
+        // Sanity check: the pieces have to tile the polygon, less what a gap or a closed cutter
+        // took out. They do not when the two sides of a strongly curved cutter fold over
+        // themselves. Reject that rather than return garbage.
+        const polyArea = this.area();
+        const sumArea = pieces.reduce((s, p) => s + p.area(), 0);
+        const takesOut = gap > 0 || other instanceof Polygon || other.isClosed();
+        if (sumArea > polyArea * 1.001 || (!takesOut && sumArea < polyArea * 0.999))
+        {
+            console.warn('Polygon.split(): the resulting pieces do not add up to the polygon, '
+                       + 'so a clean split could not be made with this cutter — try a simpler (e.g. straighter) cut. Returning null.');
+            return null;
+        }
 
-        // The cutter as a Curve "spine". A Polygon cutter uses its closed boundary.
-        // `spine` is only ever read (tessellate / isClosed / selfIntersecting), never mutated,
-        // so the incoming Curve is used directly — no copy (which would leak a scene sibling).
-        const spine = (other instanceof Polygon)
-            ? Curve.Polyline(other.vertices().toArray()).close()
-            : other;
+        return new ShapeCollection<Polygon>(...pieces);
+    }
 
-        if (!spine.isPlanar())
+    /** What is left of this polygon on either side of an open cutter: the pieces of split(). Null
+     *  when the cutter cannot be used (a warning was then already emitted). */
+    private _sidesOf(cutter: Curve, gap: number): Array<Polygon> | null
+    {
+        // `cutter` is only ever read, never mutated, so the incoming Curve is used directly
+        // — no copy (which would leak a scene sibling).
+        if (!cutter.isPlanar())
         {
             console.warn('Polygon.split(): the cutting Curve is not planar; cannot split reliably. Returning null.');
             return null;
         }
-        if (spine.selfIntersecting())
+        if (cutter.selfIntersecting())
         {
             console.warn('Polygon.split(): the cutting Curve is self-intersecting; refusing to split to avoid degenerate shapes. Returning null.');
             return null;
@@ -772,93 +772,27 @@ export class Polygon extends Shape
 
         // Scale reference for the safety extension / half-plane size.
         const size = this.bbox().size();
-        const diag = Math.hypot(size.x, size.y, size.z) || 1;
-        const far = diag * 4; // large enough that the half-plane regions cover the polygon
+        const far = (Math.hypot(size.x, size.y, size.z) || 1) * 4; // the half-plane regions cover the polygon
 
-        // Everything happens in this polygon's plane. Projecting the cutter onto that plane
-        // guarantees the boolean operands are coplanar and lets the regions be built with plain
+        // Projecting the cutter onto this polygon's plane lets the regions be built with plain
         // vector maths (works on any plane, unlike Curve.offset() which needs the XY plane).
         const normal = this.normal().normalize();
         const planePt = this.center();
-        const project = (p: Point): Point =>
+        const cutPts = cutter.tessellate().map((p: Point): Point =>
         {
             const d = p.toVector().subtract(planePt.toVector()).dot(normal.inner());
             return new Point(p.x - normal.x * d, p.y - normal.y * d, p.z - normal.z * d);
-        };
-
-        // Collect the resulting piece curves.
-        let regionCurves: Array<Curve>;
-
-        if (spine.isClosed())
+        });
+        if (cutPts.length < 2)
         {
-            // Closed cutter: subtract it directly; a band-like cutter splits the polygon.
-            const knife = Curve.Polyline(spine.tessellate().map(project)).close();
-            const diff = boundary.difference(knife);
-            if (diff === null)
-            {
-                console.warn('Polygon.split(): boolean subtraction failed. Returning null.');
-                return null;
-            }
-            regionCurves = (diff instanceof Curve) ? [diff] : diff.toArray();
-        }
-        else
-        {
-            // Open cutter: intersect the polygon with a big region on each side of the cut.
-            const spinePts = spine.tessellate().map(project);
-            if (spinePts.length < 2)
-            {
-                console.warn('Polygon.split(): the cutting Curve is degenerate (fewer than 2 points). Returning null.');
-                return null;
-            }
-            const near = gap / 2; // inner edge offset from the cut on each side (0 → exact split)
-            const regionPlus  = this._buildSideRegion(spinePts, normal, near, far, +1);
-            const regionMinus = this._buildSideRegion(spinePts, normal, near, far, -1);
-
-            const pieceOf = (region: Curve): Array<Curve> =>
-            {
-                const r = boundary._copy()._intersections(region)?.checkSingle() ?? null;
-                if (r === null) { return []; }
-                // Both operands are closed regions here, so the result is region outlines —
-                // the Vertex members an intersection can hold otherwise are not pieces.
-                return (r instanceof Curve) ? [r] : (r as ShapeCollection<any>).toArray().filter((c: any) => c instanceof Curve);
-            };
-            regionCurves = [...pieceOf(regionPlus), ...pieceOf(regionMinus)];
-        }
-
-        if (regionCurves.length < 2)
-        {
-            console.warn('Polygon.split(): the cutter does not fully cross the polygon, so it was not split. '
-                       + 'Make sure the split Curve passes all the way through the polygon. Returning null.');
+            console.warn('Polygon.split(): the cutting Curve is degenerate (fewer than 2 points). Returning null.');
             return null;
         }
 
-        const pieces = regionCurves
-            .map(c => c.toPolygon())
-            .filter((p): p is Polygon => p !== undefined);
-
-        if (pieces.length < 2)
-        {
-            console.warn(`Polygon.split(): only ${pieces.length} valid piece(s) could be built from the split result. Returning null.`);
-            return null;
-        }
-
-        // Sanity check: the pieces should tile the polygon (their areas may sum to slightly
-        // less than the original when a gap is removed, but never more). A larger sum means
-        // the pieces overlap — a degenerate result the underlying boolean can produce for
-        // awkward (e.g. strongly curved) cutters. Reject it rather than return garbage.
-        const polyArea = this.area();
-        const sumArea = pieces.reduce((s, p) => s + p.area(), 0);
-        if (polyArea > 0 && sumArea > polyArea * 1.05)
-        {
-            console.warn('Polygon.split(): the resulting pieces overlap (combined area exceeds the polygon), '
-                       + 'so a clean split could not be made with this cutter — try a simpler (e.g. straighter) cut. Returning null.');
-            return null;
-        }
-
-        // Preserve this polygon's styling on each piece.
-        pieces.forEach(p => p.style.merge(this.style.explicitData() as any));
-
-        return new ShapeCollection<Polygon>(...pieces);
+        // inner edge offset from the cut on each side by half the gap (0 → exact split)
+        return [+1, -1].flatMap(side =>
+            combineFlatRegions(this._region(), { outline: this._buildSideRegion(cutPts, normal, gap / 2, far, side), holes: [] }, 'intersection', this.normal())
+                .map(region => this._pieceOf(region)));
     }
 
     /**
@@ -1000,10 +934,8 @@ export class Polygon extends Shape
      *  is left (a warning was then already emitted).
      *  Internal: skips scene management (no @scene* decorators fire) so it's safe to compose
      *  inside other ops. */
-    private _regionBoolean(other: Curve | Polygon, op: FlatRegionOperation): Array<Polygon> | null
+    private _regionBoolean(other: Curve | Polygon, op: FlatRegionOperation, label = `Polygon.${op}()`): Array<Polygon> | null
     {
-        const label = `Polygon.${op}()`;
-
         // The outline of the other operand as a closed Curve
         const spine = (other instanceof Polygon) ? Curve.Polyline(other._boundaryVertices()).close() : other;
 
@@ -1023,11 +955,8 @@ export class Polygon extends Shape
             return null;
         }
 
-        const points = (ring: Array<Vertex>): Array<Point> => ring.map(v => v.toPoint());
-        const region = (rings: { outline: Array<Vertex>, holes: Array<Array<Vertex>> }): FlatRegion =>
-            ({ outline: points(rings.outline), holes: rings.holes.map(points) });
         const theirs = (other instanceof Polygon)
-            ? region(other._rings())
+            ? other._region()
             : { outline: Polygon._dropClosingDuplicate(spine.tessellate()), holes: [] };
         if (theirs.outline.length < 3)
         {
@@ -1035,19 +964,30 @@ export class Polygon extends Shape
             return null;
         }
 
-        const left = combineFlatRegions(region(this._rings()), theirs, op, this.normal());
+        const left = combineFlatRegions(this._region(), theirs, op, this.normal());
         if (left.length === 0)
         {
             console.warn(`${label}: ${op === 'intersection' ? 'the shapes share no area' : 'nothing is left of the polygon'}. Returning unchanged.`);
             return null;
         }
-        return left.map(({ outline, holes }) =>
-        {
-            const piece = new Polygon(outline);
-            holes.forEach(hole => piece.addHole(hole));
-            piece.style.merge(this.style.explicitData() as any); // each piece looks like this polygon
-            return piece;
-        });
+        return left.map(region => this._pieceOf(region));
+    }
+
+    /** The outline and holes of this polygon, for the operations on flat regions */
+    private _region(): FlatRegion
+    {
+        const points = (ring: Array<Vertex>): Array<Point> => ring.map(v => v.toPoint());
+        const { outline, holes } = this._rings();
+        return { outline: points(outline), holes: holes.map(points) };
+    }
+
+    /** A flat region as a Polygon that looks like this one. Not in the scene */
+    private _pieceOf({ outline, holes }: FlatRegion): Polygon
+    {
+        const piece = new Polygon(outline);
+        holes.forEach(hole => piece.addHole(hole));
+        piece.style.merge(this.style.explicitData() as any);
+        return piece;
     }
 
     /** From a set of split pieces, keep the largest (or smallest) by area, applying it in

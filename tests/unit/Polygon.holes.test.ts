@@ -83,7 +83,7 @@ describe('a hole', () =>
     {
         const moved = (holed().copy() as Polygon).move(10, 20, 30);
         expect(moved.area()).toBeCloseTo(FACE - 10000, 6);
-        expect(moved.holes()[0].bbox().center().z).toBeCloseTo(30, 9);
+        expect(moved.holes()[0].bbox()!.center().z).toBeCloseTo(30, 9);
     });
 
     it.each([[10, undefined], [-10, undefined], [10, [0, 0, -1]], [10, [1, 0, 1]]] as Array<[number, [number, number, number] | undefined]>)(

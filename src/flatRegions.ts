@@ -1,7 +1,8 @@
 /**
  *  flatRegions.ts
  *
- *  Booleans of flat regions with holes: what Polygon.difference(), intersection() and union() run on.
+ *  Booleans of flat regions with holes: what Polygon.difference(), intersection(), union() and
+ *  split() run on, and offset() where rings run into each other (flatOffset.ts).
  *
  *  The kernel's 2D boolean (SketchJs) decides what is left, but works on a grid: it moves every
  *  corner by about 1e-9 of the size of the shapes. That is too much for a corner that has to stay in
@@ -22,21 +23,30 @@ export interface FlatRegion
 
 export type FlatRegionOperation = 'difference' | 'intersection' | 'union';
 
-type XY = { x: number, y: number };
-type Ring = Array<XY>;
-type Edge = { from: XY, to: XY };
+export type XY = { x: number, y: number };
+export type Ring = Array<XY>;
+export type Edge = { from: XY, to: XY };
+
+/** A FlatRegion in the two directions of its own plane */
+export interface Region2D
+{
+    outline: Ring;
+    holes: Array<Ring>;
+}
 
 /** How far the kernel's grid can move a corner, relative to the size of both regions. Measured: 1.3e-9 */
-const GRID = 1e-8;
+export const GRID = 1e-8;
 
-const cross = (a: XY, b: XY): number => a.x * b.y - a.y * b.x;
-const minus = (a: XY, b: XY): XY => ({ x: a.x - b.x, y: a.y - b.y });
-const gap = (a: XY, b: XY): number => Math.hypot(a.x - b.x, a.y - b.y);
-const areaOf = (ring: Ring): number => ring.reduce((sum, p, i) => sum + cross(p, ring[(i + 1) % ring.length]), 0) / 2;
+export const cross = (a: XY, b: XY): number => a.x * b.y - a.y * b.x;
+export const minus = (a: XY, b: XY): XY => ({ x: a.x - b.x, y: a.y - b.y });
+export const gap = (a: XY, b: XY): number => Math.hypot(a.x - b.x, a.y - b.y);
+export const areaOf = (ring: Ring): number => ring.reduce((sum, p, i) => sum + cross(p, ring[(i + 1) % ring.length]), 0) / 2;
+export const edgesOf = (ring: Ring): Array<Edge> =>
+    ring.map((from, i) => ({ from, to: ring[(i + 1) % ring.length] })).filter(e => gap(e.from, e.to) > 0);
 const lengthOf = (ring: Ring): number => ring.reduce((sum, p, i) => sum + gap(p, ring[(i + 1) % ring.length]), 0);
 
 /** Distance of a point to an edge, its ends included */
-function edgeGap(p: XY, { from, to }: Edge): number
+export function edgeGap(p: XY, { from, to }: Edge): number
 {
     const along = minus(to, from), length2 = along.x ** 2 + along.y ** 2;
     const t = length2 ? Math.max(0, Math.min(1, ((p.x - from.x) * along.x + (p.y - from.y) * along.y) / length2)) : 0;
@@ -69,6 +79,26 @@ function toSketch(outline: Ring, holes: Array<Ring>): SketchJs
     return SketchJs.fromGeo(JSON.stringify({ Polygon: { exterior: closed(outline), interiors: holes.map(closed) } }), null);
 }
 
+/** The two directions of a plane, right-handed with its normal: from points in it to 2D, and back */
+export function planeFrame(origin: Point, normal: Vector): { flat: (p: Point) => XY, lift: (p: XY) => Point }
+{
+    // copy(): cross() and normalize() change the vector itself
+    const n = normal.copy().normalize();
+    const [least] = [{ size: Math.abs(n.x), axis: new Vector(1, 0, 0) }, { size: Math.abs(n.y), axis: new Vector(0, 1, 0) }, { size: Math.abs(n.z), axis: new Vector(0, 0, 1) }]
+        .sort((s, t) => s.size - t.size);
+    const u = least.axis.cross(n).normalize(), v = n.copy().cross(u).normalize();
+    // read once: each read of a Vector goes to the kernel
+    const [ux, uy, uz, vx, vy, vz, ox, oy, oz] = [u.x, u.y, u.z, v.x, v.y, v.z, origin.x, origin.y, origin.z];
+    return {
+        flat: p =>
+        {
+            const [x, y, z] = [p.x - ox, p.y - oy, p.z - oz];
+            return { x: x * ux + y * uy + z * uz, y: x * vx + y * vy + z * vz };
+        },
+        lift: ({ x, y }) => new Point(ox + ux * x + vx * y, oy + uy * x + vy * y, oz + uz * x + vz * y),
+    };
+}
+
 /**
  * Combine two flat regions in one plane. The answer is every separate region that is left, with its
  * holes; empty when there is none. The outlines run counter-clockwise seen against the normal.
@@ -79,62 +109,56 @@ function toSketch(outline: Ring, holes: Array<Ring>): SketchJs
  */
 export function combineFlatRegions(a: FlatRegion, b: FlatRegion, operation: FlatRegionOperation, normal: Vector): Array<FlatRegion>
 {
-    // two directions in the plane, right-handed with its normal. copy(): cross() and normalize()
-    // change the vector itself
-    const n = normal.copy().normalize(), origin = a.outline[0];
-    const [least] = [{ size: Math.abs(n.x), axis: new Vector(1, 0, 0) }, { size: Math.abs(n.y), axis: new Vector(0, 1, 0) }, { size: Math.abs(n.z), axis: new Vector(0, 0, 1) }]
-        .sort((s, t) => s.size - t.size);
-    const u = least.axis.cross(n).normalize(), v = n.copy().cross(u).normalize();
-
-    const flat = (p: Point): XY =>
+    const { flat, lift } = planeFrame(a.outline[0], normal);
+    const known = new Map<XY, Point>();
+    const own = (ring: Array<Point>): Ring => ring.map(point =>
     {
-        const [x, y, z] = [p.x - origin.x, p.y - origin.y, p.z - origin.z];
-        return { x: x * u.x + y * u.y + z * u.z, y: x * v.x + y * v.y + z * v.z };
-    };
-    const lift = ({ x, y }: XY): Point =>
-        new Point(origin.x + u.x * x + v.x * y, origin.y + u.y * x + v.y * y, origin.z + u.z * x + v.z * y);
+        const at = flat(point);
+        known.set(at, point);
+        return at;
+    });
+    const points = (ring: Ring): Array<Point> => ring.map(at => known.get(at) ?? lift(at));
 
-    const ringsOfA = [a.outline, ...a.holes].map(ring => ring.map(flat));
-    const ringsOfB = [b.outline, ...b.holes].map(ring => ring.map(flat));
-    const rings = [...ringsOfA, ...ringsOfB];
+    return combineRegions2D(
+        { outline: own(a.outline), holes: a.holes.map(own) },
+        { outline: b.outline.map(flat), holes: b.holes.map(hole => hole.map(flat)) },
+        operation
+    ).map(({ outline, holes }) => ({ outline: points(outline), holes: holes.map(points) }));
+}
 
-    type Corner = { at: XY, point: Point };
-    const cornersOfA: Array<Corner> = [a.outline, ...a.holes].flatMap((ring, r) => ring.map((point, i) => ({ at: ringsOfA[r][i], point })));
-    const cornersOfB: Array<Corner> = ringsOfB.flat().map(at => ({ at, point: lift(at) }));
-    const edges = rings.flatMap(ring => ring.map((from, i) => ({ from, to: ring[(i + 1) % ring.length] }))).filter(e => gap(e.from, e.to) > 0);
-    const size = rings.flat().reduce((most, p) => Math.max(most, Math.abs(p.x), Math.abs(p.y)), 0);
+/** combineFlatRegions() in 2D. A corner of a that stays is the same object in the answer */
+export function combineRegions2D(a: Region2D, b: Region2D, operation: FlatRegionOperation): Array<Region2D>
+{
+    const cornersOfA = [a.outline, ...a.holes].flat();
+    const cornersOfB = [b.outline, ...b.holes].flat();
+    const edges = [a.outline, ...a.holes, b.outline, ...b.holes].flatMap(edgesOf);
+    const size = [...cornersOfA, ...cornersOfB].reduce((most, p) => Math.max(most, Math.abs(p.x), Math.abs(p.y)), 0);
     const near = size * GRID;
 
-    const [one, other] = [toSketch(ringsOfA[0], ringsOfA.slice(1)), toSketch(ringsOfB[0], ringsOfB.slice(1))];
+    const [one, other] = [toSketch(a.outline, a.holes), toSketch(b.outline, b.holes)];
     const result = one[operation](other);
     const left = JSON.parse(result.toMultiPolygon()) as Array<{ exterior: Ring, interiors: Array<Ring> }>;
     [one, other, result].forEach(sketch => sketch.free());
 
     // every corner back in its place. What is thinner than the grid is no region, and no hole
-    const nearest = (corners: Array<Corner>, p: XY): Corner | null =>
-        corners.reduce<Corner | null>((best, c) => gap(c.at, p) < (best ? gap(best.at, p) : near) ? c : best, null);
-    const place = (p: XY): Corner =>
+    const nearest = (corners: Ring, p: XY): XY | null =>
+        corners.reduce<XY | null>((best, c) => gap(c, p) < (best ? gap(best, p) : near) ? c : best, null);
+    // where both regions have a corner, that of a is kept, as it was
+    const place = (p: XY): XY =>
+        nearest(cornersOfA, p) ?? nearest(cornersOfB, p) ?? placeOnEdges(p, edges.filter(e => edgeGap(p, e) <= near));
+    const ringOf = (raw: Ring, turn: 1 | -1): Ring | null =>
     {
-        // where both regions have a corner, that of a is kept, as it was
-        const corner = nearest(cornersOfA, p) ?? nearest(cornersOfB, p);
-        if (corner) { return corner; }
-        const at = placeOnEdges(p, edges.filter(e => edgeGap(p, e) <= near));
-        return { at, point: lift(at) };
-    };
-    const ringOf = (raw: Ring, turn: 1 | -1): Array<Point> | null =>
-    {
-        const placed = raw.map(place).filter((c, i, all) => c.point !== all[(i || all.length) - 1].point && gap(c.at, all[(i || all.length) - 1].at) > 0);
-        const area = areaOf(placed.map(c => c.at));
-        if (placed.length < 3 || Math.abs(area) <= near * lengthOf(placed.map(c => c.at))) { return null; }
-        const points = placed.map(c => c.point);
-        return (Math.sign(area) === turn) ? points : points.reverse();
+        const placed = raw.map(place).filter((p, i, all) => gap(p, all[(i || all.length) - 1]) > 0);
+        const area = areaOf(placed);
+        if (placed.length < 3 || Math.abs(area) <= near * lengthOf(placed)) { return null; }
+        return (Math.sign(area) === turn) ? placed : placed.reverse();
     };
 
     return left.flatMap(region =>
     {
         const outline = ringOf(region.exterior, 1);
         return outline
-            ? [{ outline, holes: region.interiors.map(hole => ringOf(hole, -1)).filter((hole): hole is Array<Point> => hole !== null) }]
+            ? [{ outline, holes: region.interiors.map(hole => ringOf(hole, -1)).filter((hole): hole is Ring => hole !== null) }]
             : [];
     });
 }

@@ -151,6 +151,14 @@ versions may contain breaking changes.
   holes there were. `intersection()` and `union()` take holes along too, as do `copy()`, `extrude()`
   and `toMesh()`, and `area()` leaves them out. A polygon now keeps the way it faces in a boolean.
 
+- **`Polygon.split()`, `cutoff()` and `offset()` take the holes along.** They worked on the outline
+  only. A cut through a hole opens it, a cut beside it leaves it. A hole gets smaller as the polygon
+  grows, and closes when it has no room left; holes that meet, or reach the outline, become one.
+
+- **`Polygon.offset()` past the middle gave the outline turned inside out.** A face of 400 x 300
+  shrunk by 160 had an area again. Now nothing is left: a warning, and `null`. A slot or neck
+  that closes no longer leaves loops, and `'round'` gives an arc where it gave a bevel.
+
 - **A cut whose side lies in a slanted plane of the solid left a sheet of no thickness there.**
   Rounding puts the two planes some 1e-13 apart, and what lay between them stayed. A pocket down to
   the far side of a turned plate kept a skin over its opening, and after a slot along a slanted end
